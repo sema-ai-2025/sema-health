@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'screens/language_screen.dart';
+import 'screens/intro_carousel_screen.dart';
 import 'theme/theme.dart';
 import 'theme/tokens.dart';
 
@@ -26,7 +26,7 @@ class SemaApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'sema',
       theme: SemaTheme.light(),
-      home: const LanguageScreen(),
+      home: const IntroCarouselScreen(),
     );
   }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../data/seed.dart';
 import '../theme/tokens.dart';
 import '../widgets/press_scale.dart';
@@ -58,7 +59,7 @@ class ConversationScreen extends StatelessWidget {
             child: Row(
               children: [
                 _RoundIcon(
-                  icon: Icons.arrow_back_ios_new_rounded,
+                  icon: PhosphorIconsRegular.caretLeft,
                   onTap: () => Navigator.of(context).pop(),
                 ),
                 const Expanded(
@@ -78,7 +79,7 @@ class ConversationScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                _RoundIcon(icon: Icons.phone_outlined, onTap: () {}),
+                _RoundIcon(icon: PhosphorIconsRegular.phone, onTap: () {}),
               ],
             ),
           ),
@@ -167,7 +168,7 @@ class _Bubble extends StatelessWidget {
       constraints: BoxConstraints(maxWidth: maxW),
       padding: const EdgeInsets.fromLTRB(15, 11, 15, 12),
       decoration: BoxDecoration(
-        color: isMe ? SemaColors.sentBubble : SemaColors.card,
+        color: isMe ? SemaColors.ink : SemaColors.card,
         borderRadius: BorderRadius.only(
           topLeft: const Radius.circular(20),
           topRight: const Radius.circular(20),
@@ -179,10 +180,12 @@ class _Bubble extends StatelessWidget {
           ? _voice(isMe)
           : Text(
               msg.text!,
-              style: const TextStyle(
+              style: TextStyle(
+                fontFamily: 'Plus Jakarta Sans',
                 fontSize: 14.5,
                 height: 1.45,
-                color: SemaColors.ink,
+                fontWeight: FontWeight.w500,
+                color: isMe ? Colors.white : SemaColors.ink,
                 letterSpacing: -0.1,
               ),
             ),
@@ -209,33 +212,39 @@ class _Bubble extends StatelessWidget {
   }
 
   Widget _voice(bool isMe) {
+    final accent = isMe ? Colors.white : SemaColors.ink;
+    final dimmed = isMe
+        ? Colors.white.withValues(alpha: 0.6)
+        : SemaColors.inkMid;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 30, height: 30,
-          decoration: const BoxDecoration(
-            color: SemaColors.forest,
+          decoration: BoxDecoration(
+            color: isMe ? Colors.white : SemaColors.ink,
             shape: BoxShape.circle,
           ),
           alignment: Alignment.center,
-          child: const Icon(
-            Icons.play_arrow_rounded,
-            color: Colors.white, size: 18,
+          child: Icon(
+            PhosphorIconsFill.play,
+            color: isMe ? SemaColors.ink : Colors.white,
+            size: 12,
           ),
         ),
         const SizedBox(width: 10),
-        const SizedBox(
+        SizedBox(
           width: 110,
-          child: Waveform(),
+          child: Waveform(color: accent),
         ),
         const SizedBox(width: 8),
         Text(
           msg.duration ?? '0:00',
-          style: const TextStyle(
+          style: TextStyle(
+            fontFamily: 'Plus Jakarta Sans',
             fontSize: 11.5,
             fontWeight: FontWeight.w500,
-            color: SemaColors.inkMid,
+            color: dimmed,
           ),
         ),
       ],
@@ -284,7 +293,7 @@ class _Composer extends StatelessWidget {
                     ),
                     IconButton(
                       onPressed: () {},
-                      icon: const Icon(Icons.camera_alt_outlined,
+                      icon: const Icon(PhosphorIconsRegular.camera,
                           color: SemaColors.inkMid, size: 20),
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
@@ -294,7 +303,7 @@ class _Composer extends StatelessWidget {
                     ),
                     IconButton(
                       onPressed: () {},
-                      icon: const Icon(Icons.attach_file_rounded,
+                      icon: const Icon(PhosphorIconsRegular.paperclip,
                           color: SemaColors.inkMid, size: 20),
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
@@ -312,12 +321,12 @@ class _Composer extends StatelessWidget {
               child: Container(
                 width: 48, height: 48,
                 decoration: const BoxDecoration(
-                  color: SemaColors.coffee,
+                  color: SemaColors.ink,
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
-                child: const Icon(Icons.mic_rounded,
-                    color: Colors.white, size: 22),
+                child: const Icon(PhosphorIconsBold.microphone,
+                    color: Colors.white, size: 20),
               ),
             ),
           ],

@@ -6,14 +6,13 @@ import 'package:flutter/material.dart';
 class SemaColors {
   SemaColors._();
 
-  // Surfaces — true neutrals, almost imperceptibly warm
+  // Surfaces — true neutrals, almost imperceptibly warm.
+  // Card/panel sit just one notch off pure white so chips and avatars don't
+  // read as "a second white" against the page bg.
   static const bg = Color(0xFFFFFFFF);
-  static const panel = Color(0xFFF7F6F2);
-  static const card = Color(0xFFF1EEE6);
-  static const cardSoft = Color(0xFFFAF8F4);
-
-  // Bubbles
-  static const sentBubble = Color(0xFFDCE2D2);
+  static const panel = Color(0xFFF8F7F4);
+  static const card = Color(0xFFF5F3EE);
+  static const cardSoft = Color(0xFFFBFAF6);
 
   // Brand greens
   static const forest = Color(0xFF2A4A3D);
@@ -40,6 +39,39 @@ class SemaColors {
   // Lines
   static const hairline = Color(0xFFE8E5DD);
   static const hairlineSoft = Color(0xFFF0EDE6);
+
+  /// Award-winning pastel accent set — low saturation, equal lightness.
+  /// Each surface comes paired with an "ink" tone deep enough for type/icons
+  /// to clear AA contrast on the matching surface.
+  static const blush      = Color(0xFFF0D4CE); // dusty rose
+  static const blushInk   = Color(0xFF7A4A40);
+  static const butter     = Color(0xFFF2E2A8); // soft cream yellow
+  static const butterInk  = Color(0xFF6E5A1F);
+  static const mint       = Color(0xFFC9D7BC); // sage green
+  static const mintInk    = Color(0xFF3F5A36);
+  static const lilac      = Color(0xFFD8D0E8); // lavender
+  static const lilacInk   = Color(0xFF4F4276);
+  static const sand       = Color(0xFFE5D7C0); // warm sand
+  static const sandInk    = Color(0xFF6B4F2E);
+  static const sky        = Color(0xFFC9D6E0); // dusty sky blue
+  static const skyInk     = Color(0xFF3B5066);
+}
+
+/// Paired surface + ink for accent usage — pass into tiles, chips, avatars.
+class SemaAccent {
+  const SemaAccent(this.surface, this.ink);
+  final Color surface;
+  final Color ink;
+
+  static const blush  = SemaAccent(SemaColors.blush,  SemaColors.blushInk);
+  static const butter = SemaAccent(SemaColors.butter, SemaColors.butterInk);
+  static const mint   = SemaAccent(SemaColors.mint,   SemaColors.mintInk);
+  static const lilac  = SemaAccent(SemaColors.lilac,  SemaColors.lilacInk);
+  static const sand   = SemaAccent(SemaColors.sand,   SemaColors.sandInk);
+  static const sky    = SemaAccent(SemaColors.sky,    SemaColors.skyInk);
+
+  /// Cycle through accents for list items so each gets its own hue.
+  static const cycle = <SemaAccent>[mint, blush, butter, lilac, sand, sky];
 }
 
 class SemaSpacing {

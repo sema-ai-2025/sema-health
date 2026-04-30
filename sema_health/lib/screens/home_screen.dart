@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../data/seed.dart';
 import '../theme/tokens.dart';
 import '../widgets/hero_illustration.dart';
@@ -21,8 +22,14 @@ class HomeScreen extends StatelessWidget {
           const _Header(),
           const SizedBox(height: 28),
           Text(
-            'How are you\nfeeling today?',
-            style: Theme.of(context).textTheme.displayLarge,
+            'Daily check-in',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          const SizedBox(height: 8),
+          _EmphasisHeadline(
+            base: 'How are you\nfeeling ',
+            emphasis: 'today',
+            tail: '?',
           ),
           const SizedBox(height: 24),
           _HeroCard(
@@ -32,7 +39,12 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 28),
+          Text(
+            'Get help, fast',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          const SizedBox(height: 10),
           const _QuickRow(),
           const SizedBox(height: 28),
           _SectionRow(title: 'Recent conversations', action: 'See all', onAction: () {}),
@@ -41,13 +53,48 @@ class HomeScreen extends StatelessWidget {
             title: 'Persistent cough',
             subtitle: 'Sema · suggested ginger and rest',
             time: 'Today',
+            accent: SemaAccent.sand,
           ),
           const SizedBox(height: 8),
           const _RecentTile(
             title: 'Kojo — fever',
             subtitle: 'Family · checked overnight',
             time: 'Yesterday',
+            accent: SemaAccent.sky,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Mockup-signature headline: a w700 base with a w800 emphasis word that lifts
+/// out of the line, e.g. "How are you feeling **today**?".
+class _EmphasisHeadline extends StatelessWidget {
+  const _EmphasisHeadline({
+    required this.base,
+    required this.emphasis,
+    this.tail = '',
+  });
+  final String base;
+  final String emphasis;
+  final String tail;
+
+  @override
+  Widget build(BuildContext context) {
+    final hero = Theme.of(context).textTheme.displayMedium!.copyWith(
+          fontSize: 32, height: 1.12, letterSpacing: -1.2,
+        );
+    return RichText(
+      text: TextSpan(
+        style: hero,
+        children: [
+          TextSpan(text: base),
+          TextSpan(
+            text: emphasis,
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          if (tail.isNotEmpty) TextSpan(text: tail),
         ],
       ),
     );
@@ -78,9 +125,9 @@ class _Header extends StatelessWidget {
           ),
         ),
         const Spacer(),
-        _IconChip(icon: Icons.notifications_none_rounded, onTap: () {}),
+        _IconChip(icon: PhosphorIconsRegular.bell, onTap: () {}),
         const SizedBox(width: 8),
-        _IconChip(icon: Icons.settings_outlined, onTap: () {}),
+        _IconChip(icon: PhosphorIconsRegular.gearSix, onTap: () {}),
       ],
     );
   }
@@ -139,7 +186,7 @@ class _HeroCard extends StatelessWidget {
                   child: const Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.lock_outline_rounded,
+                      Icon(PhosphorIconsRegular.lockSimple,
                           size: 11, color: Colors.white),
                       SizedBox(width: 4),
                       Text(
@@ -155,19 +202,30 @@ class _HeroCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 60),
-                const Text(
-                  'Talk to Sema',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
-                    letterSpacing: -0.5,
+                RichText(
+                  text: const TextSpan(
+                    style: TextStyle(
+                      fontFamily: 'Plus Jakarta Sans',
+                      fontSize: 24,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                      letterSpacing: -0.6,
+                      height: 1.15,
+                    ),
+                    children: [
+                      TextSpan(text: 'Talk to '),
+                      TextSpan(
+                        text: 'Sema',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   'Tell me what is wrong, in your own words.',
                   style: TextStyle(
+                    fontFamily: 'Plus Jakarta Sans',
                     fontSize: 13.5,
                     height: 1.4,
                     color: Colors.white.withValues(alpha: 0.7),
@@ -184,7 +242,8 @@ class _HeroCard extends StatelessWidget {
                   child: const Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.mic_rounded, size: 16, color: SemaColors.ink),
+                      Icon(PhosphorIconsBold.microphone,
+                          size: 16, color: SemaColors.ink),
                       SizedBox(width: 8),
                       Text(
                         'Start now',
@@ -237,11 +296,11 @@ class _QuickItem extends StatelessWidget {
             width: double.infinity,
             height: 64,
             decoration: BoxDecoration(
-              color: SemaColors.card,
+              color: action.accent.surface,
               borderRadius: BorderRadius.circular(SemaRadii.m),
             ),
             alignment: Alignment.center,
-            child: Icon(action.icon, color: SemaColors.forest, size: 22),
+            child: Icon(action.icon, color: action.accent.ink, size: 22),
           ),
           const SizedBox(height: 8),
           Text(
@@ -306,10 +365,12 @@ class _RecentTile extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.time,
+    required this.accent,
   });
   final String title;
   final String subtitle;
   final String time;
+  final SemaAccent accent;
 
   @override
   Widget build(BuildContext context) {
@@ -327,13 +388,13 @@ class _RecentTile extends StatelessWidget {
             Container(
               width: 40, height: 40,
               decoration: BoxDecoration(
-                color: SemaColors.card,
+                color: accent.surface,
                 borderRadius: BorderRadius.circular(12),
               ),
               alignment: Alignment.center,
-              child: const Icon(
-                Icons.graphic_eq_rounded,
-                color: SemaColors.forest, size: 18,
+              child: Icon(
+                PhosphorIconsRegular.waveform,
+                color: accent.ink, size: 18,
               ),
             ),
             const SizedBox(width: 12),

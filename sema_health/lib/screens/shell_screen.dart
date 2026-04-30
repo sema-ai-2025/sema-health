@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../data/seed.dart';
 import '../theme/tokens.dart';
 import 'first_aid_screen.dart';
@@ -41,11 +42,11 @@ class _NavBar extends StatelessWidget {
   final int index;
   final ValueChanged<int> onChanged;
 
-  static const _items = <_NavItem>[
-    _NavItem('Home',      Icons.home_outlined,             Icons.home_rounded),
-    _NavItem('Care',      Icons.location_on_outlined,      Icons.location_on_rounded),
-    _NavItem('First aid', Icons.health_and_safety_outlined,Icons.health_and_safety_rounded),
-    _NavItem('Family',    Icons.diversity_3_outlined,      Icons.diversity_3_rounded),
+  static final _items = <_NavItem>[
+    _NavItem('Home',      PhosphorIconsRegular.house,         PhosphorIconsFill.house),
+    _NavItem('Care',      PhosphorIconsRegular.mapPin,        PhosphorIconsFill.mapPin),
+    _NavItem('First aid', PhosphorIconsRegular.firstAidKit,   PhosphorIconsFill.firstAidKit),
+    _NavItem('Family',    PhosphorIconsRegular.usersThree,    PhosphorIconsFill.usersThree),
   ];
 
   @override

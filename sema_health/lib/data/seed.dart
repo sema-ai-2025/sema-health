@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
+import '../theme/tokens.dart';
 
 class SemaLanguage {
   const SemaLanguage({
@@ -23,30 +25,39 @@ const semaLanguages = <SemaLanguage>[
 ];
 
 class QuickAction {
-  const QuickAction(this.label, this.icon);
+  const QuickAction(this.label, this.icon, this.accent);
   final String label;
   final IconData icon;
+  final SemaAccent accent;
 }
 
 const quickActions = <QuickAction>[
-  QuickAction('Symptoms',  Icons.spa_outlined),
-  QuickAction('First aid', Icons.health_and_safety_outlined),
-  QuickAction('Pregnancy', Icons.favorite_outline),
-  QuickAction('Children',  Icons.child_care_outlined),
+  QuickAction('Symptoms',  PhosphorIconsRegular.stethoscope,  SemaAccent.mint),
+  QuickAction('First aid', PhosphorIconsRegular.firstAidKit,  SemaAccent.blush),
+  QuickAction('Pregnancy', PhosphorIconsRegular.heartbeat,    SemaAccent.butter),
+  QuickAction('Children',  PhosphorIconsRegular.babyCarriage, SemaAccent.lilac),
 ];
 
 class FirstAidEntry {
-  const FirstAidEntry(this.title, this.subtitle, this.duration);
+  const FirstAidEntry(this.title, this.subtitle, this.duration, this.icon, this.accent);
   final String title;
   final String subtitle;
   final String duration;
+  final IconData icon;
+  final SemaAccent accent;
 }
 
-const firstAidEntries = <FirstAidEntry>[
-  FirstAidEntry('Heavy bleeding',  'Stop, elevate, compress', '2 min'),
-  FirstAidEntry('Burn treatment',  'Cool water, no ice',      '3 min'),
-  FirstAidEntry('Snake bite',      'Stay still, reach care',  '4 min'),
-  FirstAidEntry('Choking · adult', 'Heimlich technique',      '2 min'),
-  FirstAidEntry('Choking · child', 'Back blows, then thrusts','3 min'),
-  FirstAidEntry('Heat stroke',     'Cool, hydrate, monitor',  '2 min'),
+final firstAidEntries = <FirstAidEntry>[
+  FirstAidEntry('Heavy bleeding',  'Stop, elevate, compress', '2 min',
+      PhosphorIconsRegular.drop,         SemaAccent.blush),
+  FirstAidEntry('Burn treatment',  'Cool water, no ice',      '3 min',
+      PhosphorIconsRegular.flame,        SemaAccent.butter),
+  FirstAidEntry('Snake bite',      'Stay still, reach care',  '4 min',
+      PhosphorIconsRegular.bandaids,     SemaAccent.sand),
+  FirstAidEntry('Choking · adult', 'Heimlich technique',      '2 min',
+      PhosphorIconsRegular.person,       SemaAccent.mint),
+  FirstAidEntry('Choking · child', 'Back blows, then thrusts','3 min',
+      PhosphorIconsRegular.babyCarriage, SemaAccent.lilac),
+  FirstAidEntry('Heat stroke',     'Cool, hydrate, monitor',  '2 min',
+      PhosphorIconsRegular.thermometer,  SemaAccent.sky),
 ];
