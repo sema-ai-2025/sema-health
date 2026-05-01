@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Health Centers Map</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family:'Segoe UI',sans-serif; background:#0f172a; color:#e2e8f0; height:100vh; display:flex; flex-direction:column; overflow:hidden; }
+
+header {
+  background:#1e293b; border-bottom:1px solid #334155;
+  padding:10px 16px; display:flex; align-items:center; gap:12px;
+  flex-wrap:wrap; z-index:1000; flex-shrink:0;
+}
+header h1 { font-size:15px; font-weight:700; color:#38bdf8; white-space:nowrap; }
+header h1 span { color:#94a3b8; font-weight:400; }
+.controls { display:flex; gap:8px; flex-wrap:wrap; flex:1; align-items:center; }
+input[type=text], select {
+  background:#0f172a; border:1px solid #334155; color:#e2e8f0;
+  padding:6px 10px; border-radius:8px; font-size:13px; outline:none;
+}
+input[type=text]:focus, select:focus { border-color:#38bdf8; }
+#search { width:200px; }
+button {
+  background:#0ea5e9; color:white; border:none; padding:6px 12px;
+  border-radius:8px; font-size:13px; cursor:pointer; font-weight:600;
+  white-space:nowrap;
+}
+button:hover { background:#38bdf8; }
+button.sec { background:#334155; }
+button.sec:hover { background:#475569; }
+#stats { font-size:12px; color:#64748b; margin-left:auto; white-space:nowrap; }
+#stats b { color:#38bdf8; }
+
+.body { display:flex; flex:1; overflow:hidden; }
+
+#sidebar {
+  width:300px; min-width:300px; background:#1e293b;
+  border-right:1px solid #334155; display:flex; flex-direction:column; overflow:hidden;
+}
+#sidebar-header { padding:10px 12px; border-bottom:1px solid #334155; font-size:12px; color:#94a3b8; }
+#results-list { flex:1; overflow-y:auto; padding:6px; }
+#results-list::-webkit-scrollbar { width:4px; }
+#results-list::-webkit-scrollbar-thumb { background:#334155; border-radius:4px; }
+
+.card {
+  background:#0f172a; border:1px solid #334155; border-radius:8px;
+  padding:10px 12px; margin-bottom:6px; cursor:pointer; transition:border-color .15s;
+}
+.card:hover { border-color:#38bdf8; }
+.card.active { border-color:#0ea5e9; background:#0d1f33; }
+.card-name { font-size:13px; font-weight:600; margin-bottom:2px; }
+.card-addr { font-size:11px; color:#64748b; margin-bottom:5px; line-height:1.4; }
+.card-meta { display:flex; gap:5px; flex-wrap:wrap; margin-bottom:6px; }
+.badge { font-size:10px; padding:2px 6px; border-radius:10px; font-weight:600; background:#1e3a5f; color:#7dd3fc; }
+.badge.g { background:#14532d; color:#86efac; }
+.badge.y { background:#713f12; color:#fde68a; }
+.card-btns { display:flex; gap:5px; }
+.card-btns button { font-size:11px; padding:3px 9px; border-radius:6px; }
+
+#map { flex:1; }
+
+/* Empty state — shown until data is injected */
+#empty-state {
+  position:absolute; inset:0; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; z-index:500;
+  background:rgba(15,23,42,.82); gap:10px; pointer-events:none;
+}
+#empty-state p { color:#64748b; font-size:13px; text-align:center; }
+#empty-state .icon { font-size:32px; }
+
+/* Location panel */
+#loc-panel {
+  position:absolute; bottom:28px; left:310px; background:#1e293b;
+  border:1px solid #334155; border-radius:10px; padding:12px 16px;
+  z-index:800; min-width:220px; font-size:13px; display:none;
+}
+#loc-panel h3 { color:#38bdf8; font-size:13px; margin-bottom:8px; }
+.loc-row { display:flex; gap:6px; margin-bottom:6px; }
+.loc-row input { flex:1; }
+#nearest-result { margin-top:8px; font-size:12px; color:#94a3b8; line-height:1.7; }
+#nearest-result b { color:#e2e8f0; }
+
+.leaflet-routing-container { display:none !important; }
+
+#toast {
+  position:fixed; bottom:18px; right:18px; background:#1e293b;
+  border:1px solid #334155; border-radius:8px; padding:10px 16px;
+  font-size:13px; z-index:9000; opacity:0; transition:opacity .3s; pointer-events:none;
+}
+#toast.show { opacity:1; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🏥 Health Centers <span id="country-label"></span></h1>
+  <div class="controls">
+    <input type="text" id="search" placeholder="Search name or address…">
+    <select id="type-filter"><option value="">All types</option></select>
+    <button class="sec" id="clear-route-btn">Clear Route</button>
+    <button id="locate-btn">📍 My Location</button>
+  </div>
+  <div id="stats">Loaded: <b id="count">0</b></div>
+</header>
+
+<div class="body">
+  <div id="sidebar">
+    <div id="sidebar-header">Showing <b id="shown">0</b> facilities</div>
+    <div id="results-list">
+      <div id="empty-sidebar" style="padding:20px 12px;color:#475569;font-size:12px;text-align:center;">
+        Load a JSON file from the top-right button to see facilities here.
+      </div>
+    </div>
+  </div>
+  <div id="map" style="position:relative;">
+    <div id="empty-state">
+      <div class="icon">🗺</div>
+      <p>Waiting for data…<br>Tap the folder icon in Flutter to load a JSON file.</p>
+    </div>
+  </div>
+</div>
+
+<div id="loc-panel">
+  <h3>📍 Find Nearest</h3>
+  <div class="loc-row">
+    <input type="text" id="lat-in" placeholder="Latitude">
+    <input type="text" id="lng-in" placeholder="Longitude">
+  </div>
+  <button id="find-nearest-btn" style="width:100%">Find & Route</button>
+  <div id="nearest-result"></div>
+</div>
+
+<div id="toast"></div>
+
+<script src="leaflet.js"></script>
+<link rel="stylesheet" href="leaflet.css"/>
+<script src="leaflet-routing-machine.js"></script>
+<link rel="stylesheet" href="leaflet-routing-machine.css"/>
+
+<script>
+window.addEventListener('load', function () {
+
+  // ── MAP ──
+  var map = L.map('map').setView([0, 20], 2);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap contributors', maxZoom: 19
+  }).addTo(map);
+
+  // ── STATE ──
+  var allFacilities = [];
+  var filtered = [];
+  var markers = [];
+  var routeControl = null;
+  var myMarker = null;
+  var activeCard = null;
+
+  // ── ICONS ──
+  function makeIcon(color, emoji) {
+    return L.divIcon({
+      html: '<div style="background:' + color + ';width:26px;height:26px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center"><span style="transform:rotate(45deg);font-size:12px">' + emoji + '</span></div>',
+      className: '', iconSize: [26,26], iconAnchor: [13,26], popupAnchor: [0,-28]
+    });
+  }
+  var ICONS = {
+    hospital:        makeIcon('#ef4444','🏥'),
+    doctor:          makeIcon('#f97316','👨‍⚕️'),
+    pharmacy:        makeIcon('#22c55e','💊'),
+    dentist:         makeIcon('#a855f7','🦷'),
+    physiotherapist: makeIcon('#3b82f6','🤲'),
+    default:         makeIcon('#94a3b8','➕')
+  };
+
+  // ── DATA INJECTION — called from Flutter ──
+  window.injectRaw = function(data) {
+    if (!Array.isArray(data)) return;
+    loadFacilities(data);
+  };
+
+  function loadFacilities(data) {
+    allFacilities = data.filter(function (f) {
+      return f.latitude && f.longitude;
+    });
+
+    // Hide empty states
+    var es = document.getElementById('empty-state');
+    if (es) es.style.display = 'none';
+    var esb = document.getElementById('empty-sidebar');
+    if (esb) esb.style.display = 'none';
+
+    document.getElementById('loc-panel').style.display = 'block';
+    document.getElementById('count').textContent = allFacilities.length.toLocaleString();
+
+    // Derive country label from first address
+    if (allFacilities.length > 0) {
+      var addr = allFacilities[0].address || '';
+      var parts = addr.split(',');
+      if (parts.length > 0) {
+        var label = parts[parts.length - 1].trim();
+        document.getElementById('country-label').textContent = label;
+      }
+    }
+
+    // Populate type dropdown
+    var types = [];
+    allFacilities.forEach(function (f) {
+      if (f.primary_type && types.indexOf(f.primary_type) === -1) types.push(f.primary_type);
+    });
+    types.sort();
+    var sel = document.getElementById('type-filter');
+    // Remove old options except "All types"
+    while (sel.options.length > 1) sel.remove(1);
+    types.forEach(function (t) {
+      var opt = document.createElement('option');
+      opt.value = t;
+      opt.textContent = t.replace(/_/g, ' ');
+      sel.appendChild(opt);
+    });
+
+    filtered = allFacilities.slice();
+    renderMarkers();
+    renderSidebar();
+
+    // Fit map to data bounds
+    if (allFacilities.length > 0) {
+      var lats = allFacilities.map(function(f){ return parseFloat(f.latitude); });
+      var lngs = allFacilities.map(function(f){ return parseFloat(f.longitude); });
+      map.fitBounds([
+        [Math.min.apply(null, lats), Math.min.apply(null, lngs)],
+        [Math.max.apply(null, lats), Math.max.apply(null, lngs)]
+      ], { padding: [40, 40] });
+    }
+  }
+
+  // ── FILTER ──
+  function filterFacilities() {
+    var q    = document.getElementById('search').value.toLowerCase();
+    var type = document.getElementById('type-filter').value;
+    filtered = allFacilities.filter(function (f) {
+      var txt = ((f.name || '') + ' ' + (f.address || '')).toLowerCase();
+      return (!q || txt.indexOf(q) !== -1) && (!type || f.primary_type === type);
+    });
+    renderMarkers();
+    renderSidebar();
+  }
+  document.getElementById('search').addEventListener('input', filterFacilities);
+  document.getElementById('type-filter').addEventListener('change', filterFacilities);
+
+  // ── MARKERS ──
+  function renderMarkers() {
+    markers.forEach(function (m) { map.removeLayer(m); });
+    markers = [];
+    filtered.forEach(function (f, i) {
+      var icon = ICONS[f.primary_type] || ICONS.default;
+      var m = L.marker([f.latitude, f.longitude], { icon: icon })
+        .addTo(map)
+        .bindPopup(makePopup(f, i), { maxWidth: 280 });
+      m.on('click', function () { highlightCard(i); });
+      markers.push(m);
+    });
+    document.getElementById('shown').textContent = filtered.length.toLocaleString();
+  }
+
+  function makePopup(f, i) {
+    return '<div style="font-size:13px;font-family:sans-serif">'
+      + '<b style="font-size:14px">' + (f.name || 'Unknown') + '</b><br>'
+      + '<span style="color:#666">' + (f.address || '') + '</span><br><br>'
+      + (f.primary_type ? '<b>Type:</b> ' + f.primary_type.replace(/_/g,' ') + '<br>' : '')
+      + (f.phone_national ? '<b>Phone:</b> ' + f.phone_national + '<br>' : '')
+      + (f.rating ? '<b>Rating:</b> ⭐ ' + f.rating + ' (' + (f.rating_count||0) + ')<br>' : '')
+      + '<br><button onclick="window._routeTo(' + f.latitude + ',' + f.longitude + ',\'' + (f.name||'').replace(/'/g,"\\'") + '\')">🗺 Route here</button>'
+      + '</div>';
+  }
+
+  window._routeTo = function (lat, lng, name) {
+    routeTo(lat, lng, name);
+  };
+
+  // ── SIDEBAR ──
+  function renderSidebar() {
+    var list = document.getElementById('results-list');
+    list.innerHTML = '';
+    var cap = Math.min(filtered.length, 200);
+    for (var i = 0; i < cap; i++) {
+      (function (idx) {
+        var f = filtered[idx];
+        var card = document.createElement('div');
+        card.className = 'card';
+        card.id = 'card-' + idx;
+        var rBadge = f.rating ? '<span class="badge ' + (f.rating >= 4 ? 'g' : 'y') + '">⭐ ' + f.rating + '</span>' : '';
+        var tBadge = f.primary_type ? '<span class="badge">' + f.primary_type.replace(/_/g,' ') + '</span>' : '';
+        card.innerHTML =
+          '<div class="card-name">' + (f.name || 'Unknown') + '</div>'
+          + '<div class="card-addr">' + (f.address || 'No address') + '</div>'
+          + '<div class="card-meta">' + tBadge + rBadge + '</div>'
+          + '<div class="card-btns">'
+          + '<button class="view-btn">🔍 View</button>'
+          + '<button class="route-btn">🗺 Route</button>'
+          + '</div>';
+        card.querySelector('.view-btn').addEventListener('click', function (e) {
+          e.stopPropagation(); flyTo(idx);
+        });
+        card.querySelector('.route-btn').addEventListener('click', function (e) {
+          e.stopPropagation(); routeTo(f.latitude, f.longitude, f.name);
+        });
+        card.addEventListener('click', function () { flyTo(idx); });
+        list.appendChild(card);
+      })(i);
+    }
+    if (filtered.length > 200) {
+      var note = document.createElement('div');
+      note.style = 'text-align:center;color:#64748b;font-size:11px;padding:8px';
+      note.textContent = '+ ' + (filtered.length - 200) + ' more — use search to narrow';
+      list.appendChild(note);
+    }
+  }
+
+  function flyTo(i) {
+    var f = filtered[i];
+    map.flyTo([f.latitude, f.longitude], 15, { duration: 1 });
+    if (markers[i]) markers[i].openPopup();
+    highlightCard(i);
+  }
+
+  function highlightCard(i) {
+    if (activeCard) activeCard.classList.remove('active');
+    var card = document.getElementById('card-' + i);
+    if (card) {
+      card.classList.add('active');
+      card.scrollIntoView({ behavior:'smooth', block:'nearest' });
+      activeCard = card;
+    }
+  }
+
+  // ── ROUTING ──
+  function routeTo(lat, lng, name) {
+    var startLat = parseFloat(document.getElementById('lat-in').value);
+    var startLng = parseFloat(document.getElementById('lng-in').value);
+    if (isNaN(startLat) || isNaN(startLng)) {
+      toast('Set your location first — tap 📍 My Location');
+      return;
+    }
+    clearRoute();
+    routeControl = L.Routing.control({
+      waypoints: [L.latLng(startLat, startLng), L.latLng(lat, lng)],
+      router: L.Routing.osrmv1({ serviceUrl: 'https://router.project-osrm.org/route/v1' }),
+      lineOptions: { styles: [{ color:'#0ea5e9', weight:5, opacity:.8 }] },
+      createMarker: function () { return null; },
+      addWaypoints: false,
+      show: false
+    }).addTo(map);
+    routeControl.on('routesfound', function (e) {
+      var r   = e.routes[0];
+      var km  = (r.summary.totalDistance / 1000).toFixed(1);
+      var min = Math.round(r.summary.totalTime / 60);
+      document.getElementById('nearest-result').innerHTML =
+        '<b>To:</b> ' + (name||'facility') + '<br><b>Distance:</b> ' + km + ' km<br><b>~Time:</b> ' + min + ' min';
+      toast('Route: ' + km + ' km to ' + (name||'facility'));
+    });
+    routeControl.on('routingerror', function () {
+      toast('⚠ Routing needs internet — check your connection');
+    });
+  }
+
+  function clearRoute() {
+    if (routeControl) { map.removeControl(routeControl); routeControl = null; }
+  }
+  document.getElementById('clear-route-btn').addEventListener('click', clearRoute);
+
+  // ── MY LOCATION ──
+  document.getElementById('locate-btn').addEventListener('click', function () {
+    if (!navigator.geolocation) { toast('Geolocation not supported'); return; }
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      var lat = pos.coords.latitude, lng = pos.coords.longitude;
+      document.getElementById('lat-in').value = lat.toFixed(6);
+      document.getElementById('lng-in').value = lng.toFixed(6);
+      if (myMarker) map.removeLayer(myMarker);
+      myMarker = L.circleMarker([lat, lng], {
+        radius:10, color:'#0ea5e9', fillColor:'#38bdf8', fillOpacity:.8, weight:3
+      }).addTo(map).bindPopup('📍 You').openPopup();
+      map.flyTo([lat, lng], 12);
+      document.getElementById('loc-panel').style.display = 'block';
+      toast('Location found!');
+    }, function () { toast('Could not get location'); });
+  });
+
+  // ── FIND NEAREST ──
+  document.getElementById('find-nearest-btn').addEventListener('click', function () {
+    var lat = parseFloat(document.getElementById('lat-in').value);
+    var lng = parseFloat(document.getElementById('lng-in').value);
+    if (isNaN(lat) || isNaN(lng)) { toast('Enter valid coordinates'); return; }
+    if (allFacilities.length === 0) { toast('Load data first'); return; }
+
+    var nearest = null, minD = Infinity;
+    allFacilities.forEach(function (f) {
+      var d = Math.hypot(parseFloat(f.latitude) - lat, parseFloat(f.longitude) - lng);
+      if (d < minD) { minD = d; nearest = f; }
+    });
+
+    if (myMarker) map.removeLayer(myMarker);
+    myMarker = L.circleMarker([lat, lng], {
+      radius:10, color:'#0ea5e9', fillColor:'#38bdf8', fillOpacity:.8, weight:3
+    }).addTo(map).bindPopup('📍 You').openPopup();
+
+    map.flyTo([nearest.latitude, nearest.longitude], 14);
+    routeTo(nearest.latitude, nearest.longitude, nearest.name);
+    document.getElementById('nearest-result').innerHTML =
+      '<b>Nearest:</b> ' + nearest.name + '<br><b>Addr:</b> ' + (nearest.address || 'N/A');
+  });
+
+  // ── TOAST ──
+  function toast(msg) {
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(function () { t.classList.remove('show'); }, 3000);
+  }
+
+}); // end window.load
+</script>
+</body>
+</html>
