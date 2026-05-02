@@ -55,6 +55,13 @@ dependencies:
 
   #Resolves on-device paths for model files
   path_provider: ^2.1.5
+  # Health centers map — native Flutter map, no WebView needed
+  flutter_map: ^8.3.0
+  latlong2: ^0.9.1
+
+  # Offline location — GPS-based, no network required
+  geolocator: ^13.0.0
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:
@@ -100,6 +107,8 @@ flutter:
     # .onnx weight files are pushed onto the device (too big to bundle).
     - assets/models/tts/
     - assets/models/stt/
+    # Bundled offline data: clinical KG seeds, health-centre coordinates.
+    - assets/data/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

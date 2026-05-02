@@ -6,6 +6,12 @@
          require this on API 19+, but keeping it explicit avoids surprises
          on older targets. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+    <!-- Map tile fetch (initial cache fill) and offline tile bundle download. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Device location for the nearest-care map. Coarse is enough; fine
+         is requested for routing precision when available. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <application
         android:label="sema_health"
         android:name="${applicationName}"
@@ -47,6 +53,10 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL"/>
+            <data android:scheme="tel"/>
         </intent>
     </queries>
 </manifest>
