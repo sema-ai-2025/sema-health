@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:math' show pi, sin, cos, atan2, max;
+import 'dart:math' show sin, cos, atan2, max;
 
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
