@@ -41,6 +41,21 @@ dependencies:
   # Bundled SVG illustrations (offline) for onboarding + decorative motifs.
   flutter_svg: ^2.0.10+1
 
+  # ONNX runtime package
+  flutter_onnxruntime: ^1.6.0
+
+  # Gemma via MediaPipe LLM Inference. Loads .task model bundles.
+  # Used as a second runtime alongside ONNX (LLM only); see
+  # Architecture/04-ml-and-ai.md "Runtime split".
+  flutter_gemma: ^0.14.1
+
+  #Audio capture (mic) and playback
+  record: ^6.2.0
+  just_audio: ^0.10.5
+
+  #Resolves on-device paths for model files
+  path_provider: ^2.1.5
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -80,6 +95,11 @@ flutter:
 
   assets:
     - assets/illustrations/
+    # Tokenizer / vocab bundles for ML models.
+    # Note: only the small JSON config files live in assets — the actual
+    # .onnx weight files are pushed onto the device (too big to bundle).
+    - assets/models/tts/
+    - assets/models/stt/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

@@ -6,6 +6,7 @@ import '../widgets/hero_illustration.dart';
 import '../widgets/press_scale.dart';
 import '../widgets/sema_card.dart';
 import 'conversation_screen.dart';
+import 'ml_debug_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.language});
@@ -126,6 +127,17 @@ class _Header extends StatelessWidget {
         ),
         const Spacer(),
         _IconChip(icon: PhosphorIconsRegular.bell, onTap: () {}),
+        const SizedBox(width: 8),
+        _IconChip(
+          icon: PhosphorIconsRegular.bug,
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const MlDebugScreen(langCode: 'aka'),
+              ),
+            );
+          },
+        ),
         const SizedBox(width: 8),
         _IconChip(icon: PhosphorIconsRegular.gearSix, onTap: () {}),
       ],

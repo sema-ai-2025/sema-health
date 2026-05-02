@@ -1,4 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Mic capture for ASR (record package). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- For dev model push: read from /sdcard/Android/data/.../files/.
+         Scoped storage in the app's external files dir doesn't actually
+         require this on API 19+, but keeping it explicit avoids surprises
+         on older targets. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
     <application
         android:label="sema_health"
         android:name="${applicationName}"
