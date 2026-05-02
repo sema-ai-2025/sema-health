@@ -1,14 +1,18 @@
+import 'dart:async';
+import 'dart:math' show pi, sin, cos, atan2, max;
+
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../data/health_center.dart';
 import '../theme/tokens.dart';
 import '../widgets/mini_map.dart';
 import '../widgets/press_scale.dart';
 import 'health_map_screen.dart';
 
-/// Bespoke care/nearby screen — same DNA as the language picker.
-/// A typography eyebrow + emphasis headline introduces the section, the
-/// selected provider lives in a hero card that morphs through accent colors,
-/// and a horizontal chip strip lets you scan all nearby options.
 class NearbyScreen extends StatefulWidget {
   const NearbyScreen({super.key});
 
@@ -21,7 +25,14 @@ enum _NavState { browse, preview, active }
 class _NearbyScreenState extends State<NearbyScreen> {
   int _index = 0;
   _NavState _state = _NavState.browse;
-  int _modeIndex = 0; // 0 walk · 1 drive · 2 transit
+  int _modeIndex = 0;
+
+  bool _loading = true;
+  String? _error;
+  bool _permissionDenied = false;
+
+  LatLng? _userLatLng;
+  List<HealthCenter> _nearestCenters = const [];
 
   static const _modes = <_TravelMode>[
     _TravelMode('Walk',    PhosphorIconsRegular.personSimpleWalk),
@@ -29,87 +40,223 @@ class _NearbyScreenState extends State<NearbyScreen> {
     _TravelMode('Transit', PhosphorIconsRegular.bus),
   ];
 
-  // Route options per provider — one per travel mode.
-  static final _routes = <List<_RouteOption>>[
-    [
-      _RouteOption(eta: '7 min',  distance: '0.5 km', steps: _akuaWalk),
-      _RouteOption(eta: '3 min',  distance: '0.6 km', steps: _akuaDrive),
-      _RouteOption(eta: '14 min', distance: '0.9 km', steps: _akuaTransit),
-    ],
-    [
-      _RouteOption(eta: '16 min', distance: '1.2 km', steps: _mensahWalk),
-      _RouteOption(eta: '5 min',  distance: '1.4 km', steps: _mensahDrive),
-      _RouteOption(eta: '11 min', distance: '1.6 km', steps: _mensahTransit),
-    ],
-    [
-      _RouteOption(eta: '30 min', distance: '2.4 km', steps: _korleWalk),
-      _RouteOption(eta: '8 min',  distance: '2.6 km', steps: _korleDrive),
-      _RouteOption(eta: '17 min', distance: '2.8 km', steps: _korleTransit),
-    ],
-    [
-      _RouteOption(eta: '11 min', distance: '0.8 km', steps: _voltaWalk),
-      _RouteOption(eta: '4 min',  distance: '0.9 km', steps: _voltaDrive),
-      _RouteOption(eta: '13 min', distance: '1.1 km', steps: _voltaTransit),
-    ],
-    [
-      _RouteOption(eta: '19 min', distance: '1.5 km', steps: _esiWalk),
-      _RouteOption(eta: '6 min',  distance: '1.7 km', steps: _esiDrive),
-      _RouteOption(eta: '15 min', distance: '1.9 km', steps: _esiTransit),
-    ],
-  ];
+  List<_Provider> _providers = const [];
+  List<List<_RouteOption>> _routes = const [];
 
-  static final _providers = <_Provider>[
-    _Provider(
-      name: 'Auntie Akua',
-      role: 'Trained midwife',
-      distance: '0.5 km',
-      walk: '7 min walk',
-      icon: PhosphorIconsRegular.handHeart,
-      open: true,
-      tags: ['Twi', 'English'],
-      accent: SemaAccent.mint,
-    ),
-    _Provider(
-      name: 'Dr. Mensah',
-      role: 'General practitioner',
-      distance: '1.2 km',
-      walk: '16 min walk',
-      icon: PhosphorIconsRegular.stethoscope,
-      open: true,
-      tags: ['English'],
-      accent: SemaAccent.blush,
-    ),
-    _Provider(
-      name: 'Korle-Bu Clinic',
-      role: 'Public hospital',
-      distance: '2.4 km',
-      walk: '30 min walk',
-      icon: PhosphorIconsRegular.hospital,
-      open: true,
-      tags: ['24/7', 'English', 'Twi'],
-      accent: SemaAccent.butter,
-    ),
-    _Provider(
-      name: 'Volta Pharmacy',
-      role: 'Pharmacy',
-      distance: '0.8 km',
-      walk: '11 min walk',
-      icon: PhosphorIconsRegular.pill,
-      open: false,
-      tags: ['Opens 7am'],
-      accent: SemaAccent.lilac,
-    ),
-    _Provider(
-      name: 'Aunty Esi',
-      role: 'Herbal practitioner',
-      distance: '1.5 km',
-      walk: '19 min walk',
-      icon: PhosphorIconsRegular.leaf,
-      open: true,
-      tags: ['Ga', 'Twi'],
-      accent: SemaAccent.sand,
-    ),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _permissionDenied = false;
+      _index = 0;
+      _state = _NavState.browse;
+    });
+
+    try {
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() {
+            _permissionDenied = true;
+            _loading = false;
+          });
+        }
+        return;
+      }
+
+      final Position pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
+      ).timeout(const Duration(seconds: 30));
+
+      final centers = await loadHealthCenters();
+
+      final sorted = centers
+          .map((c) => (c: c, d: haversineKm(pos.latitude, pos.longitude, c.latitude, c.longitude)))
+          .toList()
+        ..sort((a, b) => a.d.compareTo(b.d));
+
+      final nearest = sorted.take(15).toList();
+
+      final providers = [
+        for (final (i, item) in nearest.indexed)
+          _providerFromCenter(item.c, item.d, i),
+      ];
+      final routes = [
+        for (final item in nearest)
+          _routesForCenter(item.c, item.d, pos.latitude, pos.longitude),
+      ];
+
+      if (mounted) {
+        setState(() {
+          _userLatLng = LatLng(pos.latitude, pos.longitude);
+          _nearestCenters = nearest.map((x) => x.c).toList();
+          _providers = providers;
+          _routes = routes;
+          _loading = false;
+        });
+      }
+    } on TimeoutException {
+      if (mounted) {
+        setState(() {
+          _error = 'GPS timed out. Check signal and try again.';
+          _loading = false;
+        });
+      }
+    } on LocationServiceDisabledException {
+      if (mounted) {
+        setState(() {
+          _error = 'Location services are off.\nEnable GPS in settings.';
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = 'Could not load nearby centers.\n${e.runtimeType}: $e';
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  // ─── Type helpers ────────────────────────────────────────────────────────────
+
+  static IconData _iconForType(String type) => switch (type) {
+    'hospital' || 'general_hospital'                => PhosphorIconsRegular.hospital,
+    'pharmacy' || 'drugstore'                        => PhosphorIconsRegular.pill,
+    'doctor' || 'medical_center' || 'medical_clinic' => PhosphorIconsRegular.stethoscope,
+    'physiotherapist'                                => PhosphorIconsRegular.personSimpleWalk,
+    'child_care_agency'                              => PhosphorIconsRegular.babyCarriage,
+    _                                                => PhosphorIconsRegular.heartbeat,
+  };
+
+  static String _roleForType(String type) => switch (type) {
+    'hospital' || 'general_hospital' => 'Hospital',
+    'pharmacy' || 'drugstore'        => 'Pharmacy',
+    'doctor'                         => 'Doctor',
+    'medical_center'                 => 'Medical center',
+    'medical_clinic'                 => 'Medical clinic',
+    'physiotherapist'                => 'Physiotherapy',
+    'dentist' || 'dental_clinic'     => 'Dental clinic',
+    'child_care_agency'              => 'Child care',
+    'health'                         => 'Health center',
+    _                                => type.isEmpty ? 'Health center' : type.replaceAll('_', ' '),
+  };
+
+  static SemaAccent _accentForType(String type, int index) => switch (type) {
+    'hospital' || 'general_hospital'                 => SemaAccent.butter,
+    'pharmacy' || 'drugstore'                         => SemaAccent.lilac,
+    'doctor' || 'medical_center' || 'medical_clinic'  => SemaAccent.blush,
+    'dentist' || 'dental_clinic'                      => SemaAccent.mint,
+    'physiotherapist'                                 => SemaAccent.sand,
+    _                                                 => SemaAccent.cycle[index % SemaAccent.cycle.length],
+  };
+
+  // ─── Distance / time formatters ──────────────────────────────────────────────
+
+  static String _fmtDist(double km) {
+    if (km < 1.0) return '${(km * 1000).round()} m';
+    return '${km.toStringAsFixed(1)} km';
+  }
+
+  static String _fmtWalk(double km) {
+    final min = max(1, (km / 5.0 * 60).round());
+    return '$min min walk';
+  }
+
+  static String _fmtDrive(double km) {
+    final min = max(1, (km / 30.0 * 60).round());
+    return '$min min drive';
+  }
+
+  static String _fmtTransit(double km) {
+    final min = max(3, (km / 15.0 * 60 + 5).round());
+    return '$min min transit';
+  }
+
+  // ─── Bearing / direction ─────────────────────────────────────────────────────
+
+  static String _cardinalDir(double fromLat, double fromLon, double toLat, double toLon) {
+    final dLon = (toLon - fromLon) * pi / 180;
+    final lat1 = fromLat * pi / 180;
+    final lat2 = toLat * pi / 180;
+    final y = sin(dLon) * cos(lat2);
+    final x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon);
+    final bearing = (atan2(y, x) * 180 / pi + 360) % 360;
+    const dirs = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'];
+    return dirs[((bearing + 22.5) / 45).floor() % 8];
+  }
+
+  // ─── Center → Provider / Route conversion ────────────────────────────────────
+
+  static _Provider _providerFromCenter(HealthCenter c, double distKm, int index) {
+    final tags = <String>[];
+    if (c.rating != null && c.rating! > 0) {
+      tags.add('★ ${c.rating!.toStringAsFixed(1)}');
+    }
+    if (c.phoneNational != null && c.phoneNational!.isNotEmpty) {
+      tags.add('Has phone');
+    }
+    if (tags.isEmpty) tags.add(_roleForType(c.primaryType));
+
+    return _Provider(
+      name: c.name,
+      role: _roleForType(c.primaryType),
+      distance: _fmtDist(distKm),
+      walk: _fmtWalk(distKm),
+      icon: _iconForType(c.primaryType),
+      open: c.isOperational,
+      tags: tags,
+      accent: _accentForType(c.primaryType, index),
+      phone: (c.phoneNational != null && c.phoneNational!.isNotEmpty) ? c.phoneNational : null,
+    );
+  }
+
+  static List<_RouteOption> _routesForCenter(
+    HealthCenter c, double distKm, double userLat, double userLon,
+  ) {
+    final dist = _fmtDist(distKm);
+    final dir  = _cardinalDir(userLat, userLon, c.latitude, c.longitude);
+    final name = c.name.length > 24 ? '${c.name.substring(0, 22)}…' : c.name;
+    return [
+      _RouteOption(
+        eta: _fmtWalk(distKm),
+        distance: dist,
+        steps: [
+          _Step(PhosphorIconsBold.arrowUp, 'Head $dir toward $name', dist),
+          _Step(PhosphorIconsBold.flag, 'Arrive at $name', '0 m'),
+        ],
+      ),
+      _RouteOption(
+        eta: _fmtDrive(distKm),
+        distance: dist,
+        steps: [
+          _Step(PhosphorIconsRegular.car, 'Drive $dir to $name', dist),
+          _Step(PhosphorIconsBold.flag, 'Arrive at $name', '0 m'),
+        ],
+      ),
+      _RouteOption(
+        eta: _fmtTransit(distKm),
+        distance: dist,
+        steps: [
+          _Step(PhosphorIconsBold.bus, 'Take transit $dir to $name', dist),
+          _Step(PhosphorIconsBold.flag, 'Arrive at $name', '0 m'),
+        ],
+      ),
+    ];
+  }
+
+  // ─── Navigation callbacks ────────────────────────────────────────────────────
 
   _Provider get _selected => _providers[_index];
   _RouteOption get _route => _routes[_index][_modeIndex];
@@ -121,19 +268,12 @@ class _NearbyScreenState extends State<NearbyScreen> {
     });
   }
 
-  void _startActive() {
-    setState(() => _state = _NavState.active);
-  }
-
-  void _endDirections() {
-    setState(() => _state = _NavState.browse);
-  }
+  void _startActive() => setState(() => _state = _NavState.active);
+  void _endDirections() => setState(() => _state = _NavState.browse);
 
   void _selectProvider(int i) {
     setState(() {
       _index = i;
-      // Reset to preview-walk when a new destination is picked mid-navigation
-      // — prevents a stale "active" route for a different provider.
       if (_state == _NavState.active) _state = _NavState.preview;
       _modeIndex = 0;
     });
@@ -145,12 +285,9 @@ class _NearbyScreenState extends State<NearbyScreen> {
       body: LayoutBuilder(
         builder: (context, constraints) {
           final available = constraints.maxHeight;
-          // When the user taps Start, the map takes the screen and the sheet
-          // shrinks to a slim "now" strip overlay.
-          final mapHeight = _state == _NavState.active
-              ? available * 0.62
-              : available * 0.32;
-          final isActive = _state == _NavState.active;
+          final hasData  = !_loading && _error == null && !_permissionDenied && _providers.isNotEmpty;
+          final isActive = hasData && _state == _NavState.active;
+          final mapHeight = isActive ? available * 0.62 : available * 0.32;
 
           return Column(
             children: [
@@ -160,7 +297,16 @@ class _NearbyScreenState extends State<NearbyScreen> {
                 height: mapHeight,
                 child: Stack(
                   children: [
-                    const Positioned.fill(child: MiniMap()),
+                    Positioned.fill(
+                      child: MiniMap(
+                        userPosition: _userLatLng,
+                        centers: _nearestCenters,
+                        selectedCenter: hasData && _nearestCenters.isNotEmpty
+                            ? LatLng(_nearestCenters[_index].latitude, _nearestCenters[_index].longitude)
+                            : null,
+                        showRoute: hasData && _state != _NavState.browse,
+                      ),
+                    ),
                     Positioned(
                       top: 0, left: 0, right: 0,
                       child: SafeArea(
@@ -197,29 +343,19 @@ class _NearbyScreenState extends State<NearbyScreen> {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              _CircleIcon(
-                                icon: PhosphorIconsRegular.bell,
-                                onTap: () {},
-                              ),
+                              _CircleIcon(icon: PhosphorIconsRegular.bell, onTap: () {}),
                               const SizedBox(width: 8),
-                              _CircleIcon(
-                                icon: PhosphorIconsRegular.slidersHorizontal,
-                                onTap: () {},
-                              ),
+                              _CircleIcon(icon: PhosphorIconsRegular.slidersHorizontal, onTap: () {}),
                             ],
                           ),
                         ),
                       ),
                     ),
-                    // Count pill hides during active navigation — replaced
-                    // by the route's own ETA strip below.
-                    if (!isActive)
+                    if (hasData && !isActive)
                       Positioned(
                         left: 20, bottom: 38,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8,
-                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           decoration: BoxDecoration(
                             color: SemaColors.ink,
                             borderRadius: BorderRadius.circular(SemaRadii.pill),
@@ -227,10 +363,7 @@ class _NearbyScreenState extends State<NearbyScreen> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(
-                                PhosphorIconsRegular.mapPin,
-                                size: 12, color: Colors.white,
-                              ),
+                              const Icon(PhosphorIconsRegular.mapPin, size: 12, color: Colors.white),
                               const SizedBox(width: 6),
                               Text(
                                 '${_providers.length} nearby',
@@ -257,9 +390,7 @@ class _NearbyScreenState extends State<NearbyScreen> {
                     width: double.infinity,
                     decoration: const BoxDecoration(
                       color: SemaColors.bg,
-                      borderRadius: BorderRadius.vertical(
-                        top: Radius.circular(28),
-                      ),
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
                     ),
                     child: AnimatedSwitcher(
                       duration: const Duration(milliseconds: 280),
@@ -274,30 +405,38 @@ class _NearbyScreenState extends State<NearbyScreen> {
                           child: child,
                         ),
                       ),
-                      child: isActive
-                          ? _ActiveNavStrip(
-                              key: const ValueKey('active'),
-                              provider: _selected,
-                              route: _route,
-                              modeIcon: _modes[_modeIndex].icon,
-                              onEnd: _endDirections,
-                            )
-                          : _BrowseSheet(
-                              key: const ValueKey('browse'),
-                              providers: _providers,
-                              index: _index,
-                              modes: _modes,
-                              modeIndex: _modeIndex,
-                              navigating: _state == _NavState.preview,
-                              selected: _selected,
-                              route: _route,
-                              onProviderTap: _selectProvider,
-                              onGetDirections: _previewDirections,
-                              onModeChanged: (i) =>
-                                  setState(() => _modeIndex = i),
-                              onCloseDirections: _endDirections,
-                              onStart: _startActive,
-                            ),
+                      child: _loading
+                          ? const _LoadingSheet(key: ValueKey('loading'))
+                          : (_permissionDenied || _error != null || _providers.isEmpty)
+                              ? _StatusSheet(
+                                  key: const ValueKey('status'),
+                                  permissionDenied: _permissionDenied,
+                                  error: _error ?? (_providers.isEmpty ? 'No health centers found nearby.' : null),
+                                  onRetry: _loadData,
+                                )
+                              : isActive
+                                  ? _ActiveNavStrip(
+                                      key: const ValueKey('active'),
+                                      provider: _selected,
+                                      route: _route,
+                                      modeIcon: _modes[_modeIndex].icon,
+                                      onEnd: _endDirections,
+                                    )
+                                  : _BrowseSheet(
+                                      key: const ValueKey('browse'),
+                                      providers: _providers,
+                                      index: _index,
+                                      modes: _modes,
+                                      modeIndex: _modeIndex,
+                                      navigating: _state == _NavState.preview,
+                                      selected: _selected,
+                                      route: _route,
+                                      onProviderTap: _selectProvider,
+                                      onGetDirections: _previewDirections,
+                                      onModeChanged: (i) => setState(() => _modeIndex = i),
+                                      onCloseDirections: _endDirections,
+                                      onStart: _startActive,
+                                    ),
                     ),
                   ),
                 ),
@@ -310,8 +449,135 @@ class _NearbyScreenState extends State<NearbyScreen> {
   }
 }
 
-/// Bottom sheet for browse + preview states — drag handle, eyebrow + headline,
-/// hero/nav card swap, and the provider chip strip.
+// ─── Loading sheet ────────────────────────────────────────────────────────────
+
+class _LoadingSheet extends StatelessWidget {
+  const _LoadingSheet({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      child: Column(
+        children: [
+          Center(
+            child: Container(
+              width: 38, height: 4,
+              decoration: BoxDecoration(
+                color: SemaColors.hairline,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const Spacer(),
+          const CircularProgressIndicator(strokeWidth: 2, color: SemaColors.forest),
+          const SizedBox(height: 20),
+          const Text(
+            'Finding health centers near you…',
+            style: TextStyle(
+              fontFamily: 'Plus Jakarta Sans',
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: SemaColors.inkMuted,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const Spacer(),
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Status sheet (permission denied / error) ─────────────────────────────────
+
+class _StatusSheet extends StatelessWidget {
+  const _StatusSheet({
+    super.key,
+    required this.permissionDenied,
+    required this.error,
+    required this.onRetry,
+  });
+
+  final bool permissionDenied;
+  final String? error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final message = permissionDenied
+        ? 'Location permission is needed to find nearby health centers.'
+        : error ?? 'Something went wrong.';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 38, height: 4,
+              decoration: BoxDecoration(
+                color: SemaColors.hairline,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 32),
+          Text(
+            permissionDenied ? 'Location needed' : 'Could not load',
+            style: const TextStyle(
+              fontFamily: 'Plus Jakarta Sans',
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.6,
+              color: SemaColors.ink,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            style: const TextStyle(
+              fontFamily: 'Plus Jakarta Sans',
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              color: SemaColors.inkMuted,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 20),
+          PressScale(
+            onTap: permissionDenied ? () => Geolocator.openAppSettings() : onRetry,
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              decoration: BoxDecoration(
+                color: SemaColors.ink,
+                borderRadius: BorderRadius.circular(SemaRadii.pill),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                permissionDenied ? 'Open Settings' : 'Try again',
+                style: const TextStyle(
+                  fontFamily: 'Plus Jakarta Sans',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  letterSpacing: -0.05,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Bottom sheet for browse + preview states
+// ─────────────────────────────────────────────────────────────────────────────
+
 class _BrowseSheet extends StatelessWidget {
   const _BrowseSheet({
     super.key,
@@ -394,9 +660,7 @@ class _BrowseSheet extends StatelessWidget {
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 220),
               switchInCurve: Curves.easeOutCubic,
-              transitionBuilder: (child, anim) => FadeTransition(
-                opacity: anim, child: child,
-              ),
+              transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: child),
               child: navigating
                   ? _NavigationCard(
                       key: ValueKey('nav_${selected.name}'),
@@ -445,8 +709,10 @@ class _BrowseSheet extends StatelessWidget {
   }
 }
 
-/// Slim active-navigation strip — sits below the now-large map. Shows the
-/// current step, ETA, total distance and an End button.
+// ─────────────────────────────────────────────────────────────────────────────
+// Active navigation strip
+// ─────────────────────────────────────────────────────────────────────────────
+
 class _ActiveNavStrip extends StatelessWidget {
   const _ActiveNavStrip({
     super.key,
@@ -481,8 +747,6 @@ class _ActiveNavStrip extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
-
-          // Current step row.
           Row(
             children: [
               Container(
@@ -532,23 +796,17 @@ class _ActiveNavStrip extends StatelessWidget {
                   fontFamily: 'Plus Jakarta Sans',
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  letterSpacing: 0,
                   color: SemaColors.inkMid,
                 ),
               ),
             ],
           ),
-
           const SizedBox(height: 14),
-
-          // ETA + End row.
           Row(
             children: [
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 10,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   decoration: BoxDecoration(
                     color: SemaColors.card,
                     borderRadius: BorderRadius.circular(SemaRadii.pill),
@@ -560,16 +818,14 @@ class _ActiveNavStrip extends StatelessWidget {
                       Text(
                         route.eta,
                         style: t.titleMedium?.copyWith(
-                          fontSize: 14, fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
+                          fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: -0.3,
                         ),
                       ),
                       const SizedBox(width: 8),
                       Container(
                         width: 3, height: 3,
                         decoration: const BoxDecoration(
-                          color: SemaColors.inkSoft,
-                          shape: BoxShape.circle,
+                          color: SemaColors.inkSoft, shape: BoxShape.circle,
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -629,6 +885,10 @@ class _ActiveNavStrip extends StatelessWidget {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Data models
+// ─────────────────────────────────────────────────────────────────────────────
+
 class _Provider {
   _Provider({
     required this.name,
@@ -639,6 +899,7 @@ class _Provider {
     required this.open,
     required this.tags,
     required this.accent,
+    this.phone,
   });
   final String name;
   final String role;
@@ -648,16 +909,35 @@ class _Provider {
   final bool open;
   final List<String> tags;
   final SemaAccent accent;
+  final String? phone;
 }
 
-/// Hero provider card — selected provider in display weight, with role icon,
-/// walk/distance pills, language tags, and a Visit CTA.
+class _TravelMode {
+  const _TravelMode(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+class _RouteOption {
+  const _RouteOption({required this.eta, required this.distance, required this.steps});
+  final String eta;
+  final String distance;
+  final List<_Step> steps;
+}
+
+class _Step {
+  const _Step(this.icon, this.text, this.distance);
+  final IconData icon;
+  final String text;
+  final String distance;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Provider hero card
+// ─────────────────────────────────────────────────────────────────────────────
+
 class _ProviderHero extends StatelessWidget {
-  const _ProviderHero({
-    super.key,
-    required this.provider,
-    required this.onGetDirections,
-  });
+  const _ProviderHero({super.key, required this.provider, required this.onGetDirections});
   final _Provider provider;
   final VoidCallback onGetDirections;
 
@@ -714,18 +994,17 @@ class _ProviderHero extends StatelessWidget {
             transitionBuilder: (child, anim) => FadeTransition(
               opacity: anim,
               child: SlideTransition(
-                position: Tween(
-                  begin: const Offset(0, 0.18),
-                  end: Offset.zero,
-                ).animate(anim),
+                position: Tween(begin: const Offset(0, 0.18), end: Offset.zero).animate(anim),
                 child: child,
               ),
             ),
             child: Text(
               provider.name,
               key: ValueKey(provider.name),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: t.displayMedium!.copyWith(
-                fontSize: 28, height: 1.05, letterSpacing: -0.9,
+                fontSize: 26, height: 1.1, letterSpacing: -0.7,
                 fontWeight: FontWeight.w800, color: ink,
               ),
             ),
@@ -733,17 +1012,9 @@ class _ProviderHero extends StatelessWidget {
           const SizedBox(height: 14),
           Row(
             children: [
-              _Pill(
-                icon: PhosphorIconsRegular.personSimpleWalk,
-                label: provider.walk,
-                ink: ink,
-              ),
+              _Pill(icon: PhosphorIconsRegular.personSimpleWalk, label: provider.walk, ink: ink),
               const SizedBox(width: 8),
-              _Pill(
-                icon: PhosphorIconsRegular.mapPin,
-                label: provider.distance,
-                ink: ink,
-              ),
+              _Pill(icon: PhosphorIconsRegular.mapPin, label: provider.distance, ink: ink),
             ],
           ),
           const SizedBox(height: 12),
@@ -752,9 +1023,7 @@ class _ProviderHero extends StatelessWidget {
             children: [
               for (final tag in provider.tags)
                 Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9, vertical: 4,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.4),
                     borderRadius: BorderRadius.circular(SemaRadii.pill),
@@ -788,10 +1057,7 @@ class _ProviderHero extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: const [
-                        Icon(
-                          PhosphorIconsBold.navigationArrow,
-                          size: 14, color: Colors.white,
-                        ),
+                        Icon(PhosphorIconsBold.navigationArrow, size: 14, color: Colors.white),
                         SizedBox(width: 8),
                         Text(
                           'Get directions',
@@ -809,21 +1075,19 @@ class _ProviderHero extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              PressScale(
-                onTap: () {},
-                child: Container(
-                  width: 44, height: 44,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.55),
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    PhosphorIconsRegular.phone,
-                    size: 18, color: ink,
+              if (provider.phone != null)
+                PressScale(
+                  onTap: () => launchUrl(Uri(scheme: 'tel', path: provider.phone)),
+                  child: Container(
+                    width: 44, height: 44,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.55),
+                      shape: BoxShape.circle,
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(PhosphorIconsRegular.phone, size: 18, color: ink),
                   ),
                 ),
-              ),
             ],
           ),
         ],
@@ -908,11 +1172,7 @@ class _StatusDot extends StatelessWidget {
 }
 
 class _ProviderChip extends StatelessWidget {
-  const _ProviderChip({
-    required this.provider,
-    required this.selected,
-    required this.onTap,
-  });
+  const _ProviderChip({required this.provider, required this.selected, required this.onTap});
   final _Provider provider;
   final bool selected;
   final VoidCallback onTap;
@@ -942,17 +1202,14 @@ class _ProviderChip extends StatelessWidget {
                 Container(
                   width: 8, height: 8,
                   decoration: BoxDecoration(
-                    color: provider.accent.surface,
-                    shape: BoxShape.circle,
+                    color: provider.accent.surface, shape: BoxShape.circle,
                   ),
                 ),
                 const Spacer(),
                 Icon(
                   provider.icon,
                   size: 16,
-                  color: selected
-                      ? Colors.white.withValues(alpha: 0.8)
-                      : SemaColors.inkMuted,
+                  color: selected ? Colors.white.withValues(alpha: 0.8) : SemaColors.inkMuted,
                 ),
               ],
             ),
@@ -978,9 +1235,7 @@ class _ProviderChip extends StatelessWidget {
                 fontFamily: 'Plus Jakarta Sans',
                 fontSize: 11,
                 fontWeight: FontWeight.w500,
-                color: selected
-                    ? Colors.white.withValues(alpha: 0.6)
-                    : SemaColors.inkMuted,
+                color: selected ? Colors.white.withValues(alpha: 0.6) : SemaColors.inkMuted,
               ),
             ),
           ],
@@ -1001,10 +1256,7 @@ class _CircleIcon extends StatelessWidget {
       onTap: onTap,
       child: Container(
         width: 40, height: 40,
-        decoration: const BoxDecoration(
-          color: SemaColors.bg,
-          shape: BoxShape.circle,
-        ),
+        decoration: const BoxDecoration(color: SemaColors.bg, shape: BoxShape.circle),
         alignment: Alignment.center,
         child: Icon(icon, size: 18, color: SemaColors.ink),
       ),
@@ -1012,34 +1264,10 @@ class _CircleIcon extends StatelessWidget {
   }
 }
 
-// ─────────── Directions ───────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Directions card
+// ─────────────────────────────────────────────────────────────────────────────
 
-class _TravelMode {
-  const _TravelMode(this.label, this.icon);
-  final String label;
-  final IconData icon;
-}
-
-class _RouteOption {
-  const _RouteOption({
-    required this.eta,
-    required this.distance,
-    required this.steps,
-  });
-  final String eta;
-  final String distance;
-  final List<_Step> steps;
-}
-
-class _Step {
-  const _Step(this.icon, this.text, this.distance);
-  final IconData icon;
-  final String text;
-  final String distance;
-}
-
-/// Collapsed directions card. The hero shrinks to a status header + mode
-/// segmented control + ETA + turn-by-turn step list.
 class _NavigationCard extends StatelessWidget {
   const _NavigationCard({
     super.key,
@@ -1075,7 +1303,6 @@ class _NavigationCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Compact destination header.
           Row(
             children: [
               Container(
@@ -1132,20 +1359,9 @@ class _NavigationCard extends StatelessWidget {
               ),
             ],
           ),
-
           const SizedBox(height: 14),
-
-          // Mode segmented control.
-          _ModeSegmentedControl(
-            modes: modes,
-            index: modeIndex,
-            ink: ink,
-            onChanged: onModeChanged,
-          ),
-
+          _ModeSegmentedControl(modes: modes, index: modeIndex, ink: ink, onChanged: onModeChanged),
           const SizedBox(height: 16),
-
-          // Big ETA + distance.
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -1171,10 +1387,7 @@ class _NavigationCard extends StatelessWidget {
               ),
             ],
           ),
-
           const SizedBox(height: 14),
-
-          // Turn-by-turn steps.
           Container(
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.45),
@@ -1193,10 +1406,7 @@ class _NavigationCard extends StatelessWidget {
               ],
             ),
           ),
-
           const SizedBox(height: 14),
-
-          // Start CTA — collapses the sheet so the map dominates.
           PressScale(
             onTap: onStart,
             child: Container(
@@ -1209,10 +1419,7 @@ class _NavigationCard extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: const [
-                  Icon(
-                    PhosphorIconsBold.navigationArrow,
-                    size: 14, color: Colors.white,
-                  ),
+                  Icon(PhosphorIconsBold.navigationArrow, size: 14, color: Colors.white),
                   SizedBox(width: 8),
                   Text(
                     'Start',
@@ -1319,30 +1526,20 @@ class _StepRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         children: [
-          // Connector + icon column.
           SizedBox(
             width: 28,
             child: Column(
               children: [
-                if (!first)
-                  Container(width: 2, height: 6,
-                      color: ink.withValues(alpha: 0.18)),
+                if (!first) Container(width: 2, height: 6, color: ink.withValues(alpha: 0.18)),
                 Container(
                   width: 28, height: 28,
                   decoration: BoxDecoration(
-                    color: first ? ink : Colors.white,
-                    shape: BoxShape.circle,
+                    color: first ? ink : Colors.white, shape: BoxShape.circle,
                   ),
                   alignment: Alignment.center,
-                  child: Icon(
-                    step.icon,
-                    size: 13,
-                    color: first ? Colors.white : ink,
-                  ),
+                  child: Icon(step.icon, size: 13, color: first ? Colors.white : ink),
                 ),
-                if (!last)
-                  Container(width: 2, height: 6,
-                      color: ink.withValues(alpha: 0.18)),
+                if (!last) Container(width: 2, height: 6, color: ink.withValues(alpha: 0.18)),
               ],
             ),
           ),
@@ -1378,86 +1575,3 @@ class _StepRow extends StatelessWidget {
     );
   }
 }
-
-// ─────────── Mock route steps (offline demo data) ───────────
-
-const _akuaWalk = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Head north on Liberation Rd', '180 m'),
-  _Step(PhosphorIconsBold.arrowBendUpRight,   'Turn right onto Kanda Hwy',   '220 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Auntie Akua',        '0 m'),
-];
-const _akuaDrive = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Liberation Rd north',          '300 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Auntie Akua',        '0 m'),
-];
-const _akuaTransit = <_Step>[
-  _Step(PhosphorIconsBold.personSimpleWalk,   'Walk to Adabraka stop',        '180 m'),
-  _Step(PhosphorIconsBold.bus,                'Trotro · 2 stops',             '600 m'),
-  _Step(PhosphorIconsBold.flag,               'Walk to Auntie Akua',          '120 m'),
-];
-
-const _mensahWalk = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Head west on Ring Rd',         '450 m'),
-  _Step(PhosphorIconsBold.arrowBendUpLeft,    'Turn left at the lights',      '300 m'),
-  _Step(PhosphorIconsBold.arrowUp,            'Continue past the market',     '350 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Dr. Mensah',         '0 m'),
-];
-const _mensahDrive = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Ring Rd west',                 '900 m'),
-  _Step(PhosphorIconsBold.arrowBendUpLeft,    'Left onto Castle St',          '400 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Dr. Mensah',         '0 m'),
-];
-const _mensahTransit = <_Step>[
-  _Step(PhosphorIconsBold.personSimpleWalk,   'Walk to Ring Rd stop',         '160 m'),
-  _Step(PhosphorIconsBold.bus,                'Trotro · 4 stops',             '1.1 km'),
-  _Step(PhosphorIconsBold.flag,               'Walk to Dr. Mensah',           '240 m'),
-];
-
-const _korleWalk = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'South on Independence Ave',    '900 m'),
-  _Step(PhosphorIconsBold.arrowBendUpRight,   'Right onto Guggisberg Ave',    '800 m'),
-  _Step(PhosphorIconsBold.arrowUp,            'Pass the main gate',           '500 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Korle-Bu',           '0 m'),
-];
-const _korleDrive = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Independence Ave south',       '1.3 km'),
-  _Step(PhosphorIconsBold.arrowBendUpRight,   'Right onto Guggisberg',        '1.0 km'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Korle-Bu',           '0 m'),
-];
-const _korleTransit = <_Step>[
-  _Step(PhosphorIconsBold.personSimpleWalk,   'Walk to 37 stop',              '220 m'),
-  _Step(PhosphorIconsBold.bus,                'Trotro · 6 stops',             '2.0 km'),
-  _Step(PhosphorIconsBold.flag,               'Walk to the entrance',         '320 m'),
-];
-
-const _voltaWalk = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Head east on Adabraka Rd',     '350 m'),
-  _Step(PhosphorIconsBold.arrowBendUpRight,   'Right at the junction',        '280 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Volta Pharmacy',     '0 m'),
-];
-const _voltaDrive = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Adabraka Rd east',             '600 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Volta Pharmacy',     '0 m'),
-];
-const _voltaTransit = <_Step>[
-  _Step(PhosphorIconsBold.personSimpleWalk,   'Walk to Adabraka stop',        '180 m'),
-  _Step(PhosphorIconsBold.bus,                'Trotro · 3 stops',             '700 m'),
-  _Step(PhosphorIconsBold.flag,               'Walk to the pharmacy',         '180 m'),
-];
-
-const _esiWalk = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Head north on Tudu Rd',        '500 m'),
-  _Step(PhosphorIconsBold.arrowBendUpLeft,    'Left at the herb market',      '600 m'),
-  _Step(PhosphorIconsBold.arrowUp,            'Continue past the school',     '380 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Aunty Esi',          '0 m'),
-];
-const _esiDrive = <_Step>[
-  _Step(PhosphorIconsBold.arrowUp,            'Tudu Rd north',                '900 m'),
-  _Step(PhosphorIconsBold.arrowBendUpLeft,    'Left onto Lartebiokorshie',    '800 m'),
-  _Step(PhosphorIconsBold.flag,               'Arrive at Aunty Esi',          '0 m'),
-];
-const _esiTransit = <_Step>[
-  _Step(PhosphorIconsBold.personSimpleWalk,   'Walk to Tudu stop',            '200 m'),
-  _Step(PhosphorIconsBold.bus,                'Trotro · 4 stops',             '1.3 km'),
-  _Step(PhosphorIconsBold.flag,               'Walk to Aunty Esi',            '380 m'),
-];

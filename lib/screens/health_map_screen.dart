@@ -1,11 +1,10 @@
-import 'dart:convert';
-import 'dart:io';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:flutter/services.dart' show rootBundle;
-import 'package:webview_flutter/webview_flutter.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
+
+import '../data/health_center.dart';
+import '../theme/tokens.dart';
 
 class HealthMapScreen extends StatefulWidget {
   const HealthMapScreen({super.key});
@@ -15,124 +14,250 @@ class HealthMapScreen extends StatefulWidget {
 }
 
 class _HealthMapScreenState extends State<HealthMapScreen> {
-  late final WebViewController _controller;
-  bool _ready = false;
-  String? _loadedFile;
-  bool _injecting = false;
+  late final MapController _mapController;
+  List<HealthCenter> _centers = [];
+  bool _loading = true;
+  HealthCenter? _selected;
 
   @override
   void initState() {
     super.initState();
-    _controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setNavigationDelegate(NavigationDelegate(
-        onPageFinished: (_) => setState(() => _ready = true),
-      ));
-    _loadHtml();
+    _mapController = MapController();
+    _load();
   }
 
-  Future<void> _loadHtml() async {
-    // Copy all map assets to a temp directory so relative file references
-    // (leaflet.js, leaflet.css, etc.) resolve correctly in the WebView.
-    final dir = await getTemporaryDirectory();
-    final mapDir = Directory('${dir.path}/map');
-    await mapDir.create(recursive: true);
-
-    for (final name in [
-      'health_centers_map.html',
-      'leaflet.js',
-      'leaflet.css',
-      'leaflet-routing-machine.js',
-      'leaflet-routing-machine.css',
-    ]) {
-      final bytes = await rootBundle.load('assets/map/$name');
-      await File('${mapDir.path}/$name')
-          .writeAsBytes(bytes.buffer.asUint8List());
-    }
-
-    await _controller.loadFile('${mapDir.path}/health_centers_map.html');
-  }
-
-  Future<void> _pickJson() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['json'],
-    );
-    if (result == null || result.files.single.path == null) return;
-
-    setState(() => _injecting = true);
-
-    try {
-      final raw = await File(result.files.single.path!).readAsString();
-      // Validate and re-encode to strip any BOM / trailing commas.
-      final parsed = jsonDecode(raw);
-      final clean = jsonEncode(parsed);
-      // Inject as a JS value (not a string literal) — avoids escaping issues.
-      await _controller.runJavaScript('window.injectRaw($clean)');
-      setState(() => _loadedFile = result.files.single.name);
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Invalid JSON file — please try another.')),
+  Future<void> _load() async {
+    final centers = await loadHealthCenters();
+    if (!mounted) return;
+    setState(() {
+      _centers = centers;
+      _loading = false;
+    });
+    if (centers.isNotEmpty) {
+      final lats = centers.map((c) => c.latitude);
+      final lons = centers.map((c) => c.longitude);
+      final bounds = LatLngBounds(
+        LatLng(lats.reduce((a, b) => a < b ? a : b), lons.reduce((a, b) => a < b ? a : b)),
+        LatLng(lats.reduce((a, b) => a > b ? a : b), lons.reduce((a, b) => a > b ? a : b)),
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _mapController.fitCamera(
+          CameraFit.bounds(
+            bounds: bounds,
+            padding: const EdgeInsets.all(48),
+          ),
         );
-      }
-    } finally {
-      if (mounted) setState(() => _injecting = false);
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0f172a),
+      backgroundColor: SemaColors.bg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF1e293b),
-        foregroundColor: Colors.white,
+        backgroundColor: SemaColors.bg,
+        foregroundColor: SemaColors.ink,
         elevation: 0,
-        title: Text(
-          _loadedFile != null ? _loadedFile! : 'Health Centers Map',
-          style: const TextStyle(
+        surfaceTintColor: Colors.transparent,
+        title: const Text(
+          'Health Centers',
+          style: TextStyle(
             fontFamily: 'Plus Jakarta Sans',
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-            color: Color(0xFF38bdf8),
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.4,
+            color: SemaColors.ink,
           ),
-          overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          if (_injecting)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16),
+          if (!_loading)
+            Padding(
+              padding: const EdgeInsets.only(right: 16),
               child: Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Color(0xFF38bdf8),
+                child: Text(
+                  '${_centers.length} centers',
+                  style: const TextStyle(
+                    fontFamily: 'Plus Jakarta Sans',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: SemaColors.inkMuted,
                   ),
                 ),
               ),
-            )
-          else
-            IconButton(
-              icon: const Icon(Icons.folder_open_rounded),
-              tooltip: 'Load JSON',
-              onPressed: _ready ? _pickJson : null,
-              color: _ready ? const Color(0xFF38bdf8) : const Color(0xFF475569),
             ),
         ],
       ),
-      body: _ready
-          ? WebViewWidget(controller: _controller)
-          : Stack(
+      body: Stack(
+        children: [
+          if (_loading)
+            const Center(
+              child: CircularProgressIndicator(strokeWidth: 2, color: SemaColors.forest),
+            )
+          else
+            FlutterMap(
+              mapController: _mapController,
+              options: const MapOptions(
+                initialCenter: LatLng(-1.9403, 29.8739),
+                initialZoom: 10,
+              ),
               children: [
-                WebViewWidget(controller: _controller),
-                const Center(
-                  child: CircularProgressIndicator(color: Color(0xFF38bdf8)),
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.sema.health',
+                ),
+                MarkerLayer(
+                  markers: [
+                    for (final c in _centers)
+                      Marker(
+                        point: LatLng(c.latitude, c.longitude),
+                        width: 28,
+                        height: 28,
+                        child: GestureDetector(
+                          onTap: () => setState(() => _selected = c),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: _selected == c
+                                  ? SemaColors.forest
+                                  : SemaColors.forest.withValues(alpha: 0.8),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white,
+                                width: _selected == c ? 3 : 2,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: SemaColors.forest.withValues(alpha: 0.25),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: _selected == c
+                                ? const Icon(
+                                    PhosphorIconsBold.mapPin,
+                                    size: 12,
+                                    color: Colors.white,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
+          if (_selected != null)
+            Positioned(
+              bottom: 24,
+              left: 16,
+              right: 16,
+              child: _CenterCard(
+                center: _selected!,
+                onClose: () => setState(() => _selected = null),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CenterCard extends StatelessWidget {
+  const _CenterCard({required this.center, required this.onClose});
+  final HealthCenter center;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 16, 12, 16),
+      decoration: BoxDecoration(
+        color: SemaColors.bg,
+        borderRadius: BorderRadius.circular(SemaRadii.xl),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.10),
+            blurRadius: 20,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: SemaColors.card,
+              borderRadius: BorderRadius.circular(SemaRadii.s),
+            ),
+            alignment: Alignment.center,
+            child: const Icon(
+              PhosphorIconsRegular.hospital,
+              size: 20,
+              color: SemaColors.forest,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  center.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'Plus Jakarta Sans',
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                    color: SemaColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  center.address,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'Plus Jakarta Sans',
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: SemaColors.inkMuted,
+                  ),
+                ),
+                if (center.rating != null && center.rating! > 0) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    '★ ${center.rating!.toStringAsFixed(1)}',
+                    style: const TextStyle(
+                      fontFamily: 'Plus Jakarta Sans',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: SemaColors.coffee,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          GestureDetector(
+            onTap: onClose,
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: SemaColors.card,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: const Icon(PhosphorIconsBold.x, size: 13, color: SemaColors.inkMid),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
