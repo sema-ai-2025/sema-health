@@ -1,19 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
+
 import '../data/seed.dart';
+import '../i18n/locale_scope.dart';
 import '../theme/tokens.dart';
 import '../widgets/hero_illustration.dart';
 import '../widgets/press_scale.dart';
 import '../widgets/sema_card.dart';
 import 'conversation_screen.dart';
-import 'ml_debug_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.language});
-  final SemaLanguage language;
+  const HomeScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final s = LocaleScope.of(context).strings;
     return SafeArea(
       bottom: false,
       child: ListView(
@@ -23,32 +25,36 @@ class HomeScreen extends StatelessWidget {
           const _Header(),
           const SizedBox(height: 28),
           Text(
-            'Daily check-in',
+            s.t('home.dailyCheckIn'),
             style: Theme.of(context).textTheme.labelMedium,
           ),
           const SizedBox(height: 8),
           _EmphasisHeadline(
-            base: 'How are you\nfeeling ',
-            emphasis: 'today',
-            tail: '?',
+            base: s.t('home.feeling.lead'),
+            emphasis: s.t('home.feeling.emphasis'),
+            tail: s.t('home.feeling.tail'),
           ),
           const SizedBox(height: 24),
           _HeroCard(
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) => ConversationScreen(language: language),
+                builder: (_) => const ConversationScreen(),
               ),
             ),
           ),
           const SizedBox(height: 28),
           Text(
-            'Get help, fast',
+            s.t('home.getHelpFast'),
             style: Theme.of(context).textTheme.labelMedium,
           ),
           const SizedBox(height: 10),
           const _QuickRow(),
           const SizedBox(height: 28),
-          _SectionRow(title: 'Recent conversations', action: 'See all', onAction: () {}),
+          _SectionRow(
+            title: s.t('home.recentConversations'),
+            action: s.t('home.seeAll'),
+            onAction: () {},
+          ),
           const SizedBox(height: 12),
           const _RecentTile(
             title: 'Persistent cough',
@@ -69,8 +75,6 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-/// Mockup-signature headline: a w700 base with a w800 emphasis word that lifts
-/// out of the line, e.g. "How are you feeling **today**?".
 class _EmphasisHeadline extends StatelessWidget {
   const _EmphasisHeadline({
     required this.base,
@@ -111,9 +115,8 @@ class _Header extends StatelessWidget {
       children: [
         Container(
           width: 40, height: 40,
-          decoration: BoxDecoration(
-            color: SemaColors.card,
-            shape: BoxShape.circle,
+          decoration: const BoxDecoration(
+            color: SemaColors.card, shape: BoxShape.circle,
           ),
           alignment: Alignment.center,
           child: const Text(
@@ -129,17 +132,13 @@ class _Header extends StatelessWidget {
         _IconChip(icon: PhosphorIconsRegular.bell, onTap: () {}),
         const SizedBox(width: 8),
         _IconChip(
-          icon: PhosphorIconsRegular.bug,
+          icon: PhosphorIconsRegular.gearSix,
           onTap: () {
             Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => const MlDebugScreen(langCode: 'aka'),
-              ),
+              MaterialPageRoute(builder: (_) => const SettingsScreen()),
             );
           },
         ),
-        const SizedBox(width: 8),
-        _IconChip(icon: PhosphorIconsRegular.gearSix, onTap: () {}),
       ],
     );
   }
@@ -156,9 +155,8 @@ class _IconChip extends StatelessWidget {
       onTap: onTap,
       child: Container(
         width: 40, height: 40,
-        decoration: BoxDecoration(
-          color: SemaColors.card,
-          shape: BoxShape.circle,
+        decoration: const BoxDecoration(
+          color: SemaColors.card, shape: BoxShape.circle,
         ),
         alignment: Alignment.center,
         child: Icon(icon, size: 20, color: SemaColors.ink),
@@ -173,6 +171,7 @@ class _HeroCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final s = LocaleScope.of(context).strings;
     return SemaCard(
       onTap: onTap,
       color: SemaColors.forest,
@@ -195,15 +194,17 @@ class _HeroCard extends StatelessWidget {
                     color: Colors.white.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(SemaRadii.pill),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(PhosphorIconsRegular.lockSimple,
-                          size: 11, color: Colors.white),
-                      SizedBox(width: 4),
+                      const Icon(
+                        PhosphorIconsRegular.lockSimple,
+                        size: 11, color: Colors.white,
+                      ),
+                      const SizedBox(width: 4),
                       Text(
-                        'Private · works offline',
-                        style: TextStyle(
+                        s.t('home.private'),
+                        style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w500,
                           color: Colors.white,
@@ -215,8 +216,8 @@ class _HeroCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 60),
                 RichText(
-                  text: const TextSpan(
-                    style: TextStyle(
+                  text: TextSpan(
+                    style: const TextStyle(
                       fontFamily: 'Plus Jakarta Sans',
                       fontSize: 24,
                       fontWeight: FontWeight.w600,
@@ -225,17 +226,17 @@ class _HeroCard extends StatelessWidget {
                       height: 1.15,
                     ),
                     children: [
-                      TextSpan(text: 'Talk to '),
+                      TextSpan(text: s.t('home.talkTo.lead')),
                       TextSpan(
-                        text: 'Sema',
-                        style: TextStyle(fontWeight: FontWeight.w800),
+                        text: s.t('home.talkTo.emphasis'),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Tell me what is wrong, in your own words.',
+                  s.t('home.tellMe'),
                   style: TextStyle(
                     fontFamily: 'Plus Jakarta Sans',
                     fontSize: 13.5,
@@ -251,15 +252,17 @@ class _HeroCard extends StatelessWidget {
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(SemaRadii.pill),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(PhosphorIconsBold.microphone,
-                          size: 16, color: SemaColors.ink),
-                      SizedBox(width: 8),
+                      const Icon(
+                        PhosphorIconsBold.microphone,
+                        size: 16, color: SemaColors.ink,
+                      ),
+                      const SizedBox(width: 8),
                       Text(
-                        'Start now',
-                        style: TextStyle(
+                        s.t('home.startNow'),
+                        style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                           color: SemaColors.ink,
@@ -300,13 +303,13 @@ class _QuickItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final s = LocaleScope.of(context).strings;
     return PressScale(
       onTap: () {},
       child: Column(
         children: [
           Container(
-            width: double.infinity,
-            height: 64,
+            width: double.infinity, height: 64,
             decoration: BoxDecoration(
               color: action.accent.surface,
               borderRadius: BorderRadius.circular(SemaRadii.m),
@@ -316,9 +319,8 @@ class _QuickItem extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            action.label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            s.t(action.labelKey),
+            maxLines: 1, overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w500,
@@ -350,8 +352,7 @@ class _SectionRow extends StatelessWidget {
           child: Text(
             title,
             style: Theme.of(context).textTheme.headlineMedium,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            maxLines: 1, overflow: TextOverflow.ellipsis,
           ),
         ),
         GestureDetector(
@@ -416,8 +417,7 @@ class _RecentTile extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
@@ -428,11 +428,9 @@ class _RecentTile extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 13,
-                      color: SemaColors.inkMuted,
+                      fontSize: 13, color: SemaColors.inkMuted,
                     ),
                   ),
                 ],

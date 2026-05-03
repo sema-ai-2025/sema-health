@@ -25,17 +25,19 @@ const semaLanguages = <SemaLanguage>[
 ];
 
 class QuickAction {
-  const QuickAction(this.label, this.icon, this.accent);
-  final String label;
+  const QuickAction(this.labelKey, this.icon, this.accent);
+  /// String-table key resolved by `SemaStrings.t` at render time so the
+  /// label follows the active language.
+  final String labelKey;
   final IconData icon;
   final SemaAccent accent;
 }
 
 const quickActions = <QuickAction>[
-  QuickAction('Symptoms',  PhosphorIconsRegular.stethoscope,  SemaAccent.mint),
-  QuickAction('First aid', PhosphorIconsRegular.firstAidKit,  SemaAccent.blush),
-  QuickAction('Pregnancy', PhosphorIconsRegular.heartbeat,    SemaAccent.butter),
-  QuickAction('Children',  PhosphorIconsRegular.babyCarriage, SemaAccent.lilac),
+  QuickAction('quick.symptoms',  PhosphorIconsRegular.stethoscope,  SemaAccent.mint),
+  QuickAction('quick.firstAid',  PhosphorIconsRegular.firstAidKit,  SemaAccent.blush),
+  QuickAction('quick.pregnancy', PhosphorIconsRegular.heartbeat,    SemaAccent.butter),
+  QuickAction('quick.children',  PhosphorIconsRegular.babyCarriage, SemaAccent.lilac),
 ];
 
 class FirstAidEntry {

@@ -55,6 +55,22 @@ dependencies:
 
   #Resolves on-device paths for model files
   path_provider: ^2.1.5
+  # Health centers map — native Flutter map, no WebView needed
+  flutter_map: ^8.3.0
+  latlong2: ^0.9.1
+
+  # Offline location — GPS-based, no network required
+  geolocator: ^13.0.0
+  url_launcher: ^6.3.2
+
+  # System share-sheet for the journal "share with a clinician" affordance.
+  share_plus: ^11.0.0
+
+  # Local SQLite for the conversation transcript database.
+  sqflite: ^2.4.0
+  sqflite_common_ffi: ^2.3.0
+  yaml: ^3.1.2
+  path: ^1.9.0
 
 dev_dependencies:
   flutter_test:
@@ -66,6 +82,9 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+
+  # Pure-Dart test runner used by the triage golden tests.
+  test: ^1.25.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -100,6 +119,12 @@ flutter:
     # .onnx weight files are pushed onto the device (too big to bundle).
     - assets/models/tts/
     - assets/models/stt/
+    # Bundled offline data: clinical KG seeds, health-centre coordinates.
+    - assets/data/
+    # Clinical knowledge graph (read by FirstAidRepo via rootBundle).
+    - assets/seed/
+    # Triage rules (deterministic engine fixtures).
+    - assets/triage/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

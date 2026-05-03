@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+
 import '../data/seed.dart';
+import '../i18n/locale_scope.dart';
+import '../i18n/strings.dart';
 import '../theme/tokens.dart';
 import '../widgets/press_scale.dart';
 import '../widgets/sema_button.dart';
@@ -38,13 +41,17 @@ class _LanguagePickerScreenState extends State<LanguagePickerScreen> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final s = LocaleScope.of(context).strings;
+    // Preview the picked language live: the CTA copy and the right-side
+    // "Sema speaks" label render in the *selected* language so the user
+    // sees their choice take effect before committing.
+    final previewStrings = stringsFor(_selected.code);
 
     return Scaffold(
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top bar
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: Row(
@@ -54,8 +61,7 @@ class _LanguagePickerScreenState extends State<LanguagePickerScreen> {
                     child: Container(
                       width: 40, height: 40,
                       decoration: const BoxDecoration(
-                        color: SemaColors.card,
-                        shape: BoxShape.circle,
+                        color: SemaColors.card, shape: BoxShape.circle,
                       ),
                       alignment: Alignment.center,
                       child: const Icon(
@@ -65,57 +71,46 @@ class _LanguagePickerScreenState extends State<LanguagePickerScreen> {
                     ),
                   ),
                   const Spacer(),
-                  Text(
-                    'Step 4 of 5',
-                    style: t.labelMedium,
-                  ),
+                  Text(s.t('lang.step'), style: t.labelMedium),
                 ],
               ),
             ),
-
             const SizedBox(height: 24),
-
-            // Headline block
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Almost there', style: t.labelMedium),
+                  Text(s.t('lang.eyebrow'), style: t.labelMedium),
                   const SizedBox(height: 8),
                   RichText(
                     text: TextSpan(
                       style: t.displayMedium!.copyWith(
                         fontSize: 32, height: 1.1, letterSpacing: -1.2,
                       ),
-                      children: const [
-                        TextSpan(text: 'Speak in\n'),
+                      children: [
+                        TextSpan(text: s.t('lang.lead')),
                         TextSpan(
-                          text: 'your language',
-                          style: TextStyle(fontWeight: FontWeight.w800),
+                          text: s.t('lang.emphasis'),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
-                        TextSpan(text: '.'),
+                        TextSpan(text: s.t('lang.tail')),
                       ],
                     ),
                   ),
                 ],
               ),
             ),
-
             const SizedBox(height: 28),
-
-            // Hero preview — the selected greeting at display size.
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: _GreetingHero(
                 language: _selected,
                 accent: _accent,
+                semaSpeaks: previewStrings.t('lang.semaSpeaks'),
               ),
             ),
-
             const SizedBox(height: 28),
-
-            // Chip strip — the bespoke selector.
             SizedBox(
               height: 96,
               child: ListView.separated(
@@ -132,19 +127,18 @@ class _LanguagePickerScreenState extends State<LanguagePickerScreen> {
                 ),
               ),
             ),
-
             const Spacer(),
-
-            // CTA
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
               child: SemaButton(
-                label: 'Continue in ${_selected.name}',
+                label: previewStrings.f('lang.continueIn', [_selected.name]),
                 onPressed: () {
+                  // Commit the selection to the app-wide controller before
+                  // pushing welcome — the rest of the app reads from scope.
+                  LocaleScope.read(context).setLanguage(_selected);
                   Navigator.of(context).push(
                     MaterialPageRoute(
-                      builder: (_) =>
-                          WelcomeScreen(language: _selected),
+                      builder: (_) => const WelcomeScreen(),
                     ),
                   );
                 },
@@ -160,9 +154,14 @@ class _LanguagePickerScreenState extends State<LanguagePickerScreen> {
 /// Big card that previews how the selected language will greet you.
 /// The greeting and the accent surface cross-fade on selection change.
 class _GreetingHero extends StatelessWidget {
-  const _GreetingHero({required this.language, required this.accent});
+  const _GreetingHero({
+    required this.language,
+    required this.accent,
+    required this.semaSpeaks,
+  });
   final SemaLanguage language;
   final SemaAccent accent;
+  final String semaSpeaks;
 
   @override
   Widget build(BuildContext context) {
@@ -202,7 +201,7 @@ class _GreetingHero extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                'Sema speaks',
+                semaSpeaks,
                 style: t.labelMedium?.copyWith(color: accent.ink.withValues(alpha: 0.65)),
               ),
             ],
