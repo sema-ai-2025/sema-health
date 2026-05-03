@@ -31,10 +31,18 @@ enum Escalation {
   selfCare;
 
   static Escalation parse(String s) => switch (s) {
+        // YAML snake_case (clinician-facing source-of-truth in rules.yaml).
         'call_emergency' => Escalation.callEmergency,
         'go_to_er' => Escalation.goToEr,
         'nearest_clinic' => Escalation.nearestClinic,
         'self_care' => Escalation.selfCare,
+        // Dart enum `.name` form — what `SemaReplySerde` writes when it
+        // persists a reply to SQLite. Accepting both keeps the JSON
+        // round-trip symmetric without forcing the serde to translate.
+        'callEmergency' => Escalation.callEmergency,
+        'goToEr' => Escalation.goToEr,
+        'nearestClinic' => Escalation.nearestClinic,
+        'selfCare' => Escalation.selfCare,
         _ => throw FormatException('unknown escalation: $s'),
       };
 }

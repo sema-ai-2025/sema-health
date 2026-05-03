@@ -36,6 +36,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Stream<List<ChatMessage>>? _stream;
   bool _thinking = false;
   bool _greeted = false;
+  Object? _bootstrapError;
 
   @override
   void initState() {
@@ -52,28 +53,38 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _bootstrap() async {
-    final results = await Future.wait([
-      symptomAgentFuture(),
-      ConversationStore.open(),
-    ]);
-    if (!mounted) return;
-    final agent = results[0] as SymptomAgent;
-    final store = results[1] as ConversationStore;
-    final convId = await store.getOrCreateActive(
-      profileLabel: BioProfileStore.instance.current?.displayName,
-    );
-    if (!mounted) return;
-    setState(() {
-      _agent = agent;
-      _store = store;
-      _conversationId = convId;
-      _stream = store.watch(convId);
-    });
-    if (!BioProfileStore.instance.hasProfile) {
-      await BioProfileSheet.show(context);
+    try {
+      final results = await Future.wait([
+        symptomAgentFuture(),
+        ConversationStore.open(),
+      ]);
+      if (!mounted) return;
+      final agent = results[0] as SymptomAgent;
+      final store = results[1] as ConversationStore;
+      final convId = await store.getOrCreateActive(
+        profileLabel: BioProfileStore.instance.current?.displayName,
+      );
+      if (!mounted) return;
+      setState(() {
+        _agent = agent;
+        _store = store;
+        _conversationId = convId;
+        _stream = store.watch(convId);
+      });
+      if (!BioProfileStore.instance.hasProfile) {
+        await BioProfileSheet.show(context);
+      }
+      if (!mounted) return;
+      await _ensureGreeting();
+    } on Object catch (e, st) {
+      // Surface the failure instead of stranding the user on the
+      // booting spinner forever. Most common cause: a YAML asset wasn't
+      // declared in pubspec.yaml so `rootBundle.loadString` throws.
+      // ignore: avoid_print
+      print('ConversationScreen bootstrap failed: $e\n$st');
+      if (!mounted) return;
+      setState(() => _bootstrapError = e);
     }
-    if (!mounted) return;
-    await _ensureGreeting();
   }
 
   void _onProfileChanged() {
@@ -245,27 +256,72 @@ class _ConversationScreenState extends State<ConversationScreen> {
       body: Column(
         children: [
           Expanded(
-            child: (_agent == null || _stream == null)
-                ? const _BootingView()
-                : StreamBuilder<List<ChatMessage>>(
-                    stream: _stream,
-                    builder: (context, snap) {
-                      final msgs = snap.data ?? const [];
-                      return _Transcript(
-                        msgs: msgs,
-                        thinking: _thinking,
-                        scroll: _scroll,
-                        onCta: _onCta,
-                        onOpenEntry: _onOpenEntry,
-                      );
-                    },
-                  ),
+            child: _bootstrapError != null
+                ? _BootError(error: _bootstrapError!)
+                : (_agent == null || _stream == null)
+                    ? const _BootingView()
+                    : StreamBuilder<List<ChatMessage>>(
+                        stream: _stream,
+                        builder: (context, snap) {
+                          final msgs = snap.data ?? const [];
+                          return _Transcript(
+                            msgs: msgs,
+                            thinking: _thinking,
+                            scroll: _scroll,
+                            onCta: _onCta,
+                            onOpenEntry: _onOpenEntry,
+                          );
+                        },
+                      ),
           ),
           _Composer(
             onSend: _send,
             enabled: _agent != null && _stream != null && !_thinking,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _BootError extends StatelessWidget {
+  const _BootError({required this.error});
+  final Object error;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              PhosphorIconsRegular.warning,
+              size: 36, color: SemaColors.danger,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              "Couldn't start the chat",
+              style: TextStyle(
+                fontFamily: 'Plus Jakarta Sans',
+                fontSize: 16, fontWeight: FontWeight.w700,
+                color: SemaColors.ink, letterSpacing: -0.2,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '$error',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Plus Jakarta Sans',
+                fontSize: 12.5,
+                color: SemaColors.inkMid,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

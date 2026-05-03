@@ -830,16 +830,24 @@ class _ActiveNavStrip extends StatelessWidget {
                           color: SemaColors.inkMid,
                         ),
                       ),
-                      const Spacer(),
-                      Text(
-                        'to ${provider.name}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: 'Plus Jakarta Sans',
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: SemaColors.inkMuted,
+                      const SizedBox(width: 10),
+                      // Flexible (not Spacer + Text) so the destination
+                      // name shrinks-with-ellipsis on long provider
+                      // labels — "Pharmacie de la Croix Rouge" etc.
+                      // Right-aligned to keep the strip's "ETA on left,
+                      // destination on right" reading order.
+                      Expanded(
+                        child: Text(
+                          'to ${provider.name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(
+                            fontFamily: 'Plus Jakarta Sans',
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: SemaColors.inkMuted,
+                          ),
                         ),
                       ),
                     ],
@@ -1354,30 +1362,40 @@ class _NavigationCard extends StatelessWidget {
           const SizedBox(height: 14),
           _ModeSegmentedControl(modes: modes, index: modeIndex, ink: ink, onChanged: onModeChanged),
           const SizedBox(height: 16),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                route.eta,
-                style: t.displayLarge!.copyWith(
-                  fontSize: 36, height: 1.0, letterSpacing: -1.4,
-                  fontWeight: FontWeight.w800, color: ink,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  '· ${route.distance}',
-                  style: TextStyle(
-                    fontFamily: 'Plus Jakarta Sans',
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: ink.withValues(alpha: 0.7),
+          // FittedBox scales the whole "ETA · distance" line down on the
+          // long-route case (e.g. French provider names + "1 hr 24 min ·
+          // 1 350 km") rather than overflowing the card. Bottom-left
+          // alignment keeps the baseline pinned to the column's left
+          // edge so it still reads as a headline.
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.bottomLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  route.eta,
+                  style: t.displayLarge!.copyWith(
+                    fontSize: 36, height: 1.0, letterSpacing: -1.4,
+                    fontWeight: FontWeight.w800, color: ink,
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 10),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '· ${route.distance}',
+                    style: TextStyle(
+                      fontFamily: 'Plus Jakarta Sans',
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: ink.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
           Container(

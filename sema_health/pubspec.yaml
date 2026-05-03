@@ -121,6 +121,10 @@ flutter:
     - assets/models/stt/
     # Bundled offline data: clinical KG seeds, health-centre coordinates.
     - assets/data/
+    # Clinical knowledge graph (read by FirstAidRepo via rootBundle).
+    - assets/seed/
+    # Triage rules (deterministic engine fixtures).
+    - assets/triage/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
