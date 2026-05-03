@@ -1,52 +1,204 @@
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
-import '../data/seed.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../ai/agent_provider.dart';
+import '../ai/sema_reply.dart';
+import '../ai/symptom_agent.dart';
+import '../data/conversation/chat_message.dart';
+import '../data/conversation/conversation_store.dart';
+import '../data/profile/bio_profile_store.dart';
+import '../data/seed/first_aid_repo_provider.dart';
+import '../domain/triage/triage_input.dart';
+import '../i18n/locale_scope.dart';
 import '../theme/tokens.dart';
+import '../widgets/bio_profile_sheet.dart';
+import '../widgets/first_aid_detail_sheet.dart';
 import '../widgets/press_scale.dart';
-import '../widgets/waveform.dart';
+import '../widgets/sema_reply_bubble.dart';
+import 'nearby_screen.dart';
 
-enum _MsgKind { text, voice }
+const String _defaultEmergencyNumber = '112';
 
-class _Msg {
-  const _Msg({
-    required this.fromMe,
-    required this.kind,
-    required this.time,
-    this.text,
-    this.duration,
-  });
-  final bool fromMe;
-  final _MsgKind kind;
-  final String time;
-  final String? text;
-  final String? duration;
+class ConversationScreen extends StatefulWidget {
+  const ConversationScreen({super.key});
+
+  @override
+  State<ConversationScreen> createState() => _ConversationScreenState();
 }
 
-class ConversationScreen extends StatelessWidget {
-  const ConversationScreen({super.key, required this.language});
-  final SemaLanguage language;
+class _ConversationScreenState extends State<ConversationScreen> {
+  final _scroll = ScrollController();
 
-  static const _msgs = <_Msg>[
-    _Msg(fromMe: true,  kind: _MsgKind.text,
-        text: 'Good morning, Sema.', time: '10:15'),
-    _Msg(fromMe: true,  kind: _MsgKind.text,
-        text: "I've had a sore throat and a fever for the past few days.",
-        time: '10:15'),
-    _Msg(fromMe: false, kind: _MsgKind.text,
-        text: "Hello. I'm sorry to hear that. What's your "
-              "temperature? Any other symptoms — cough, runny nose, weakness?",
-        time: '10:16'),
-    _Msg(fromMe: true,  kind: _MsgKind.text,
-        text: 'My temperature is around 38.5°C. I have a mild cough and feel '
-              'a bit weak, but no runny nose.',
-        time: '10:15'),
-    _Msg(fromMe: false, kind: _MsgKind.text,
-        text: "It's good there is no runny nose, but weakness and coughing "
-              "are worth paying attention to. I'll record a voice message for you.",
-        time: '10:16'),
-    _Msg(fromMe: false, kind: _MsgKind.voice,
-        duration: '0:24', time: '10:16'),
-  ];
+  SymptomAgent? _agent;
+  ConversationStore? _store;
+  int? _conversationId;
+  Stream<List<ChatMessage>>? _stream;
+  bool _thinking = false;
+  bool _greeted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    BioProfileStore.instance.listenable.addListener(_onProfileChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  @override
+  void dispose() {
+    BioProfileStore.instance.listenable.removeListener(_onProfileChanged);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    final results = await Future.wait([
+      symptomAgentFuture(),
+      ConversationStore.open(),
+    ]);
+    if (!mounted) return;
+    final agent = results[0] as SymptomAgent;
+    final store = results[1] as ConversationStore;
+    final convId = await store.getOrCreateActive(
+      profileLabel: BioProfileStore.instance.current?.displayName,
+    );
+    if (!mounted) return;
+    setState(() {
+      _agent = agent;
+      _store = store;
+      _conversationId = convId;
+      _stream = store.watch(convId);
+    });
+    if (!BioProfileStore.instance.hasProfile) {
+      await BioProfileSheet.show(context);
+    }
+    if (!mounted) return;
+    await _ensureGreeting();
+  }
+
+  void _onProfileChanged() {
+    if (!mounted) return;
+    if (BioProfileStore.instance.hasProfile && !_greeted) {
+      _ensureGreeting();
+    }
+  }
+
+  Future<void> _ensureGreeting() async {
+    if (_agent == null || _store == null || _conversationId == null) return;
+    if (_greeted) return;
+    final existing = await _store!.read(_conversationId!);
+    if (existing.isNotEmpty) {
+      _greeted = true;
+      return;
+    }
+    final greet = _agent!.greeting(BioProfileStore.instance.current);
+    await _store!.appendSemaReply(
+      conversationId: _conversationId!,
+      reply: greet,
+    );
+    _greeted = true;
+    _scrollToBottomSoon();
+  }
+
+  Future<void> _send(String raw) async {
+    final text = raw.trim();
+    if (text.isEmpty) return;
+    final agent = _agent;
+    final store = _store;
+    final convId = _conversationId;
+    if (agent == null || store == null || convId == null) return;
+
+    await store.appendUserMessage(conversationId: convId, text: text);
+    setState(() => _thinking = true);
+    _scrollToBottomSoon();
+
+    int? replyId;
+    try {
+      await for (final turn in agent.respondStream(
+        userText: text,
+        profile: BioProfileStore.instance.current,
+      )) {
+        if (!mounted) return;
+        if (replyId == null) {
+          replyId = await store.appendSemaReply(
+            conversationId: convId,
+            reply: turn.reply,
+          );
+          setState(() => _thinking = false);
+        } else {
+          await store.updateSemaReply(
+            conversationId: convId,
+            messageId: replyId,
+            reply: turn.reply,
+          );
+        }
+        _scrollToBottomSoon();
+      }
+    } catch (_) {
+      // Stream errored — leave whatever was last persisted in place.
+    } finally {
+      if (mounted) setState(() => _thinking = false);
+    }
+  }
+
+  void _scrollToBottomSoon() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  Future<void> _onCta(ReplyCta cta) async {
+    switch (cta.kind) {
+      case ReplyCtaKind.callEmergency:
+        await _dialEmergency();
+      case ReplyCtaKind.findHospital:
+      case ReplyCtaKind.findClinic:
+        await _openNearby();
+      case ReplyCtaKind.openFirstAidEntry:
+        if (cta.entryRef != null) await _onOpenEntry(cta.entryRef!);
+      case ReplyCtaKind.none:
+        break;
+    }
+  }
+
+  Future<void> _dialEmergency() async {
+    final uri = Uri(scheme: 'tel', path: _defaultEmergencyNumber);
+    final ok = await launchUrl(uri);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            "Couldn't open the dialer. Please call $_defaultEmergencyNumber manually.",
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openNearby() async {
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const NearbyScreen()),
+    );
+  }
+
+  Future<void> _onOpenEntry(String entryRef) async {
+    final repo = await firstAidRepoFuture();
+    final entry = repo.getById(entryRef);
+    if (!mounted) return;
+    if (entry == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('First-aid entry "$entryRef" not found.')),
+      );
+      return;
+    }
+    await FirstAidDetailSheet.show(context, entry: entry);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -79,7 +231,12 @@ class ConversationScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                _RoundIcon(icon: PhosphorIconsRegular.phone, onTap: () {}),
+                _ProfilePill(
+                  onTap: () => BioProfileSheet.show(
+                    context,
+                    initial: BioProfileStore.instance.current,
+                  ),
+                ),
               ],
             ),
           ),
@@ -88,16 +245,241 @@ class ConversationScreen extends StatelessWidget {
       body: Column(
         children: [
           Expanded(
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-              itemCount: _msgs.length,
-              physics: const BouncingScrollPhysics(),
-              separatorBuilder: (_, _) => const SizedBox(height: 14),
-              itemBuilder: (_, i) => _Bubble(_msgs[i]),
+            child: (_agent == null || _stream == null)
+                ? const _BootingView()
+                : StreamBuilder<List<ChatMessage>>(
+                    stream: _stream,
+                    builder: (context, snap) {
+                      final msgs = snap.data ?? const [];
+                      return _Transcript(
+                        msgs: msgs,
+                        thinking: _thinking,
+                        scroll: _scroll,
+                        onCta: _onCta,
+                        onOpenEntry: _onOpenEntry,
+                      );
+                    },
+                  ),
+          ),
+          _Composer(
+            onSend: _send,
+            enabled: _agent != null && _stream != null && !_thinking,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BootingView extends StatelessWidget {
+  const _BootingView();
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircularProgressIndicator.adaptive(),
+          SizedBox(height: 12),
+          Text(
+            'Loading first-aid library...',
+            style: TextStyle(
+              fontFamily: 'Plus Jakarta Sans',
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: SemaColors.inkMid,
             ),
           ),
-          const _Composer(),
         ],
+      ),
+    );
+  }
+}
+
+class _Transcript extends StatelessWidget {
+  const _Transcript({
+    required this.msgs,
+    required this.thinking,
+    required this.scroll,
+    required this.onCta,
+    required this.onOpenEntry,
+  });
+
+  final List<ChatMessage> msgs;
+  final bool thinking;
+  final ScrollController scroll;
+  final void Function(ReplyCta) onCta;
+  final void Function(String) onOpenEntry;
+
+  @override
+  Widget build(BuildContext context) {
+    if (msgs.isEmpty && !thinking) {
+      return const _EmptyState();
+    }
+    final itemCount = msgs.length + (thinking ? 1 : 0);
+    return ListView.separated(
+      controller: scroll,
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+      physics: const BouncingScrollPhysics(),
+      itemCount: itemCount,
+      separatorBuilder: (_, _) => const SizedBox(height: 14),
+      itemBuilder: (_, i) {
+        if (thinking && i == msgs.length) {
+          return const _TypingIndicator();
+        }
+        final m = msgs[i];
+        return switch (m) {
+          UserChatMessage() => _PlainBubble(
+              text: m.text, fromMe: true, time: _hhmm(m.createdAt),
+            ),
+          SemaTextChatMessage() => _PlainBubble(
+              text: m.text, fromMe: false, time: _hhmm(m.createdAt),
+            ),
+          SemaReplyChatMessage() => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SemaReplyBubble(
+                  reply: m.reply,
+                  onCtaTap: onCta,
+                  onOpenEntry: onOpenEntry,
+                ),
+                const SizedBox(height: 4),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    _hhmm(m.createdAt),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: SemaColors.inkSoft,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+        };
+      },
+    );
+  }
+}
+
+String _hhmm(DateTime t) =>
+    '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState();
+
+  @override
+  Widget build(BuildContext context) {
+    final hasProfile = BioProfileStore.instance.hasProfile;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 24, 28, 24),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              PhosphorIconsRegular.handHeart,
+              size: 36, color: SemaColors.inkMid,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              hasProfile
+                  ? 'Tell Sema what is going on'
+                  : 'Save your profile to start',
+              style: const TextStyle(
+                fontFamily: 'Plus Jakarta Sans',
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: SemaColors.ink,
+                letterSpacing: -0.2,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Sema works fully offline. Nothing leaves this phone.',
+              style: TextStyle(
+                fontFamily: 'Plus Jakarta Sans',
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: SemaColors.inkMid,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TypingIndicator extends StatelessWidget {
+  const _TypingIndicator();
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(15, 11, 15, 12),
+      constraints: const BoxConstraints(maxWidth: 90),
+      decoration: const BoxDecoration(
+        color: SemaColors.card,
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(20),
+          topRight: Radius.circular(20),
+          bottomLeft: Radius.circular(6),
+          bottomRight: Radius.circular(20),
+        ),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _Dot(0),
+          SizedBox(width: 4),
+          _Dot(150),
+          SizedBox(width: 4),
+          _Dot(300),
+        ],
+      ),
+    );
+  }
+}
+
+class _Dot extends StatefulWidget {
+  const _Dot(this.delayMs);
+  final int delayMs;
+  @override
+  State<_Dot> createState() => _DotState();
+}
+
+class _DotState extends State<_Dot> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(Duration(milliseconds: widget.delayMs), () {
+      if (mounted) _c.repeat(reverse: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: Tween(begin: 0.3, end: 1.0).animate(_c),
+      child: Container(
+        width: 6, height: 6,
+        decoration: const BoxDecoration(
+          color: SemaColors.inkMid, shape: BoxShape.circle,
+        ),
       ),
     );
   }
@@ -115,12 +497,80 @@ class _RoundIcon extends StatelessWidget {
       child: Container(
         width: 40, height: 40,
         decoration: const BoxDecoration(
-          color: SemaColors.card,
-          shape: BoxShape.circle,
+          color: SemaColors.card, shape: BoxShape.circle,
         ),
         alignment: Alignment.center,
         child: Icon(icon, size: 17, color: SemaColors.ink),
       ),
+    );
+  }
+}
+
+class _ProfilePill extends StatelessWidget {
+  const _ProfilePill({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<BioProfile?>(
+      valueListenable: BioProfileStore.instance.listenable,
+      builder: (context, profile, _) {
+        if (profile == null) {
+          return PressScale(
+            onTap: onTap,
+            child: Container(
+              width: 40, height: 40,
+              decoration: const BoxDecoration(
+                color: SemaColors.card, shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: const Icon(
+                PhosphorIconsRegular.userPlus,
+                size: 17, color: SemaColors.ink,
+              ),
+            ),
+          );
+        }
+        final label = profile.displayName?.isNotEmpty == true
+            ? profile.displayName!
+            : 'Profile';
+        return PressScale(
+          onTap: onTap,
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: SemaColors.card,
+              borderRadius: BorderRadius.circular(SemaRadii.pill),
+            ),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  PhosphorIconsRegular.user,
+                  size: 14, color: SemaColors.ink,
+                ),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 90),
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'Plus Jakarta Sans',
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: SemaColors.ink,
+                      letterSpacing: -0.1,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -130,6 +580,7 @@ class _OnlineDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final s = LocaleScope.of(context).strings;
     return Row(
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -137,14 +588,13 @@ class _OnlineDot extends StatelessWidget {
         Container(
           width: 6, height: 6,
           decoration: const BoxDecoration(
-            color: SemaColors.online,
-            shape: BoxShape.circle,
+            color: SemaColors.online, shape: BoxShape.circle,
           ),
         ),
         const SizedBox(width: 5),
-        const Text(
-          'Online',
-          style: TextStyle(
+        Text(
+          s.t('chat.online'),
+          style: const TextStyle(
             fontSize: 11.5,
             color: SemaColors.online,
             fontWeight: FontWeight.w500,
@@ -155,51 +605,52 @@ class _OnlineDot extends StatelessWidget {
   }
 }
 
-class _Bubble extends StatelessWidget {
-  const _Bubble(this.msg);
-  final _Msg msg;
+class _PlainBubble extends StatelessWidget {
+  const _PlainBubble({
+    required this.text,
+    required this.fromMe,
+    required this.time,
+  });
+  final String text;
+  final bool fromMe;
+  final String time;
 
   @override
   Widget build(BuildContext context) {
-    final isMe = msg.fromMe;
     final maxW = MediaQuery.of(context).size.width * 0.78;
-
-    final bubble = Container(
-      constraints: BoxConstraints(maxWidth: maxW),
-      padding: const EdgeInsets.fromLTRB(15, 11, 15, 12),
-      decoration: BoxDecoration(
-        color: isMe ? SemaColors.ink : SemaColors.card,
-        borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(20),
-          topRight: const Radius.circular(20),
-          bottomLeft: Radius.circular(isMe ? 20 : 6),
-          bottomRight: Radius.circular(isMe ? 6 : 20),
-        ),
-      ),
-      child: msg.kind == _MsgKind.voice
-          ? _voice(isMe)
-          : Text(
-              msg.text!,
-              style: TextStyle(
-                fontFamily: 'Plus Jakarta Sans',
-                fontSize: 14.5,
-                height: 1.45,
-                fontWeight: FontWeight.w500,
-                color: isMe ? Colors.white : SemaColors.ink,
-                letterSpacing: -0.1,
-              ),
-            ),
-    );
-
     return Column(
-      crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      crossAxisAlignment:
+          fromMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
-        bubble,
+        Container(
+          constraints: BoxConstraints(maxWidth: maxW),
+          padding: const EdgeInsets.fromLTRB(15, 11, 15, 12),
+          decoration: BoxDecoration(
+            color: fromMe ? SemaColors.ink : SemaColors.card,
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(20),
+              topRight: const Radius.circular(20),
+              bottomLeft: Radius.circular(fromMe ? 20 : 6),
+              bottomRight: Radius.circular(fromMe ? 6 : 20),
+            ),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontFamily: 'Plus Jakarta Sans',
+              fontSize: 14.5,
+              height: 1.45,
+              fontWeight: FontWeight.w500,
+              color: fromMe ? Colors.white : SemaColors.ink,
+              letterSpacing: -0.1,
+            ),
+          ),
+        ),
         const SizedBox(height: 4),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Text(
-            msg.time,
+            time,
             style: const TextStyle(
               fontSize: 11,
               color: SemaColors.inkSoft,
@@ -210,53 +661,50 @@ class _Bubble extends StatelessWidget {
       ],
     );
   }
-
-  Widget _voice(bool isMe) {
-    final accent = isMe ? Colors.white : SemaColors.ink;
-    final dimmed = isMe
-        ? Colors.white.withValues(alpha: 0.6)
-        : SemaColors.inkMid;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 30, height: 30,
-          decoration: BoxDecoration(
-            color: isMe ? Colors.white : SemaColors.ink,
-            shape: BoxShape.circle,
-          ),
-          alignment: Alignment.center,
-          child: Icon(
-            PhosphorIconsFill.play,
-            color: isMe ? SemaColors.ink : Colors.white,
-            size: 12,
-          ),
-        ),
-        const SizedBox(width: 10),
-        SizedBox(
-          width: 110,
-          child: Waveform(color: accent),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          msg.duration ?? '0:00',
-          style: TextStyle(
-            fontFamily: 'Plus Jakarta Sans',
-            fontSize: 11.5,
-            fontWeight: FontWeight.w500,
-            color: dimmed,
-          ),
-        ),
-      ],
-    );
-  }
 }
 
-class _Composer extends StatelessWidget {
-  const _Composer();
+class _Composer extends StatefulWidget {
+  const _Composer({required this.onSend, required this.enabled});
+  final ValueChanged<String> onSend;
+  final bool enabled;
+
+  @override
+  State<_Composer> createState() => _ComposerState();
+}
+
+class _ComposerState extends State<_Composer> {
+  final _controller = TextEditingController();
+  bool _hasText = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onChanged);
+  }
+
+  void _onChanged() {
+    final has = _controller.text.trim().isNotEmpty;
+    if (has != _hasText) setState(() => _hasText = has);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _send() {
+    if (!_hasText || !widget.enabled) return;
+    final text = _controller.text;
+    _controller.clear();
+    widget.onSend(text);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final s = LocaleScope.of(context).strings;
+    final canSend = _hasText && widget.enabled;
     return SafeArea(
       top: false,
       child: Padding(
@@ -273,28 +721,35 @@ class _Composer extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: TextField(
+                        controller: _controller,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _send(),
+                        enabled: widget.enabled,
                         decoration: InputDecoration(
-                          hintText: 'Type a message …',
+                          hintText: s.t('chat.typeMessage'),
                           border: InputBorder.none,
                           isDense: true,
-                          hintStyle: TextStyle(
+                          hintStyle: const TextStyle(
                             fontSize: 14,
                             color: SemaColors.inkMuted,
                             letterSpacing: -0.1,
                           ),
                         ),
-                        style: TextStyle(
-                          fontSize: 14, color: SemaColors.ink,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: SemaColors.ink,
                           letterSpacing: -0.1,
                         ),
                       ),
                     ),
                     IconButton(
                       onPressed: () {},
-                      icon: const Icon(PhosphorIconsRegular.camera,
-                          color: SemaColors.inkMid, size: 20),
+                      icon: const Icon(
+                        PhosphorIconsRegular.camera,
+                        color: SemaColors.inkMid, size: 20,
+                      ),
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints.tightFor(
@@ -303,8 +758,10 @@ class _Composer extends StatelessWidget {
                     ),
                     IconButton(
                       onPressed: () {},
-                      icon: const Icon(PhosphorIconsRegular.paperclip,
-                          color: SemaColors.inkMid, size: 20),
+                      icon: const Icon(
+                        PhosphorIconsRegular.paperclip,
+                        color: SemaColors.inkMid, size: 20,
+                      ),
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints.tightFor(
@@ -316,17 +773,34 @@ class _Composer extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
+            // Right circle morphs: mic when the field is empty, send
+            // when the user has typed something. Same circle stays put;
+            // AnimatedSwitcher cross-fades the icon.
             PressScale(
-              onTap: () {},
-              child: Container(
+              onTap: canSend ? _send : () {},
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
                 width: 48, height: 48,
-                decoration: const BoxDecoration(
-                  color: SemaColors.ink,
+                decoration: BoxDecoration(
+                  color: canSend ? SemaColors.ink : SemaColors.inkSoft,
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
-                child: const Icon(PhosphorIconsBold.microphone,
-                    color: Colors.white, size: 20),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  transitionBuilder: (child, anim) => ScaleTransition(
+                    scale: anim,
+                    child: FadeTransition(opacity: anim, child: child),
+                  ),
+                  child: Icon(
+                    _hasText
+                        ? PhosphorIconsFill.paperPlaneRight
+                        : PhosphorIconsBold.microphone,
+                    key: ValueKey(_hasText),
+                    color: Colors.white,
+                    size: 20,
+                  ),
+                ),
               ),
             ),
           ],

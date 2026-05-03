@@ -1,28 +1,33 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
+
 import '../data/seed.dart';
+import '../i18n/locale_scope.dart';
 import '../theme/tokens.dart';
 import '../widgets/press_scale.dart';
 import '../widgets/sema_button.dart';
 import 'shell_screen.dart';
 
-/// Final onboarding step. Echoes the language picker's typography hero plus a
-/// bespoke "what's inside" preview list that frames the four pillars of Sema.
+/// Final onboarding step. Echoes the language picker's typography hero plus
+/// a bespoke "what's inside" preview list. Reads the active language from
+/// [LocaleScope] — set by the language picker — so swapping language at
+/// onboarding flows through here automatically.
 class WelcomeScreen extends StatelessWidget {
-  const WelcomeScreen({super.key, required this.language});
-  final SemaLanguage language;
+  const WelcomeScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final locale = LocaleScope.of(context);
+    final s = locale.strings;
+    final language = locale.language;
 
     return Scaffold(
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top bar — back + step indicator
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: Row(
@@ -32,8 +37,7 @@ class WelcomeScreen extends StatelessWidget {
                     child: Container(
                       width: 40, height: 40,
                       decoration: const BoxDecoration(
-                        color: SemaColors.card,
-                        shape: BoxShape.circle,
+                        color: SemaColors.card, shape: BoxShape.circle,
                       ),
                       alignment: Alignment.center,
                       child: const Icon(
@@ -43,99 +47,85 @@ class WelcomeScreen extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  Text('Step 5 of 5', style: t.labelMedium),
+                  Text(s.t('welcome.step'), style: t.labelMedium),
                 ],
               ),
             ),
-
             const SizedBox(height: 24),
-
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('All set', style: t.labelMedium),
+                  Text(s.t('welcome.eyebrow'), style: t.labelMedium),
                   const SizedBox(height: 8),
                   RichText(
                     text: TextSpan(
                       style: t.displayMedium!.copyWith(
                         fontSize: 32, height: 1.1, letterSpacing: -1.2,
                       ),
-                      children: const [
-                        TextSpan(text: 'Sema is '),
+                      children: [
+                        TextSpan(text: s.t('welcome.lead1')),
                         TextSpan(
-                          text: 'ready',
-                          style: TextStyle(fontWeight: FontWeight.w800),
+                          text: s.t('welcome.emphasis'),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
-                        TextSpan(text: '\nfor you.'),
+                        TextSpan(text: s.t('welcome.lead2')),
                       ],
                     ),
                   ),
                 ],
               ),
             ),
-
             const SizedBox(height: 24),
-
-            // Greeting hero — confirms the language choice with personality.
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: _GreetingHero(language: language),
             ),
-
             const SizedBox(height: 28),
-
-            // What's inside — bespoke preview list.
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 physics: const BouncingScrollPhysics(),
                 children: [
-                  Text("What's inside", style: t.labelMedium),
+                  Text(s.t('welcome.whatsInside'), style: t.labelMedium),
                   const SizedBox(height: 12),
                   _FeatureRow(
                     accent: SemaAccent.mint,
                     icon: PhosphorIconsRegular.microphone,
-                    title: 'Talk to Sema',
-                    body: 'Speak in ${language.name}. Sema replies '
-                        'with calm, clear guidance.',
+                    title: s.t('welcome.feature.talk.title'),
+                    body: s.f('welcome.feature.talk.body', [language.name]),
                   ),
                   _FeatureRow(
                     accent: SemaAccent.blush,
                     icon: PhosphorIconsRegular.firstAidKit,
-                    title: 'First aid, offline',
-                    body: 'Step-by-step audio guides for emergencies — '
-                        'saved on your phone.',
+                    title: s.t('welcome.feature.firstAid.title'),
+                    body: s.t('welcome.feature.firstAid.body'),
                   ),
                   _FeatureRow(
                     accent: SemaAccent.butter,
                     icon: PhosphorIconsRegular.mapPin,
-                    title: 'Care nearby',
-                    body: 'Trusted clinicians and midwives within walking '
-                        'distance.',
+                    title: s.t('welcome.feature.care.title'),
+                    body: s.t('welcome.feature.care.body'),
                   ),
                   _FeatureRow(
                     accent: SemaAccent.lilac,
                     icon: PhosphorIconsRegular.usersThree,
-                    title: 'Family profiles',
-                    body: 'One phone, the whole household — switch between '
-                        'profiles in a tap.',
+                    title: s.t('welcome.feature.family.title'),
+                    body: s.t('welcome.feature.family.body'),
                     last: true,
                   ),
                 ],
               ),
             ),
-
-            // CTA
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
               child: SemaButton(
-                label: 'Open Sema',
+                label: s.t('welcome.cta.open'),
                 onPressed: () {
                   Navigator.of(context).pushReplacement(
                     MaterialPageRoute(
-                      builder: (_) => ShellScreen(language: language),
+                      builder: (_) => const ShellScreen(),
                     ),
                   );
                 },
@@ -148,8 +138,6 @@ class WelcomeScreen extends StatelessWidget {
   }
 }
 
-/// Compact echo of the picker's hero — language code chip, brand mark, and
-/// the selected greeting in display weight.
 class _GreetingHero extends StatelessWidget {
   const _GreetingHero({required this.language});
   final SemaLanguage language;
@@ -157,7 +145,7 @@ class _GreetingHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-
+    final s = LocaleScope.of(context).strings;
     return Container(
       padding: const EdgeInsets.fromLTRB(22, 20, 22, 22),
       decoration: BoxDecoration(
@@ -180,9 +168,7 @@ class _GreetingHero extends StatelessWidget {
               Text(
                 'Sema',
                 style: t.titleMedium?.copyWith(
-                  color: Colors.white,
-                  fontSize: 13,
-                  letterSpacing: 0.2,
+                  color: Colors.white, fontSize: 13, letterSpacing: 0.2,
                 ),
               ),
               const Spacer(),
@@ -217,7 +203,7 @@ class _GreetingHero extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            'Sema will speak with you in ${language.endonym}.',
+            s.f('welcome.semaSpeaksWith', [language.endonym]),
             style: TextStyle(
               fontFamily: 'Plus Jakarta Sans',
               fontSize: 13,
@@ -269,7 +255,9 @@ class _FeatureRow extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: t.titleMedium?.copyWith(fontSize: 15, fontWeight: FontWeight.w700),
+                  style: t.titleMedium?.copyWith(
+                    fontSize: 15, fontWeight: FontWeight.w700,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(

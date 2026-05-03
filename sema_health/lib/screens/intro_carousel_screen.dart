@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+
+import '../i18n/locale_scope.dart';
+import '../i18n/strings.dart';
 import '../theme/tokens.dart';
 import '../widgets/press_scale.dart';
 import '../widgets/sema_button.dart';
@@ -7,10 +10,9 @@ import 'language_picker_screen.dart';
 
 /// Three-step intro carousel — entry point of the app.
 ///
-/// Each page is a single-purpose value-prop with a hand-crafted SVG, eyebrow,
-/// mixed-weight headline, and a short reassurance line. The dot indicator
-/// animates between pages and the CTA flips to "Pick your language" on the
-/// final page, leading into the bespoke language picker.
+/// Pages reference i18n keys; the active language at carousel time
+/// (English by default) controls the rendered copy. The CTA flips to
+/// "Pick your language" on the final page.
 class IntroCarouselScreen extends StatefulWidget {
   const IntroCarouselScreen({super.key});
 
@@ -22,43 +24,39 @@ class _IntroCarouselScreenState extends State<IntroCarouselScreen> {
   final _controller = PageController();
   int _index = 0;
 
-  static const _pages = <_IntroPage>[
-    _IntroPage(
+  static const _pageKeys = <_IntroPageKey>[
+    _IntroPageKey(
       asset: 'assets/illustrations/privacy.svg',
-      eyebrow: 'Private. Always.',
-      lead: 'Your story stays\non ',
-      emphasis: 'your phone.',
-      body: 'Conversations never leave the device. '
-          'No accounts, no servers, no surprises.',
+      eyebrow: 'intro.privacy.eyebrow',
+      lead: 'intro.privacy.lead',
+      emphasis: 'intro.privacy.emphasis',
+      tail: '',
+      body: 'intro.privacy.body',
     ),
-    _IntroPage(
+    _IntroPageKey(
       asset: 'assets/illustrations/voice.svg',
-      eyebrow: 'Talk freely',
-      lead: 'In ',
-      emphasis: 'your own voice,',
-      tail: '\nin your language.',
-      body: 'Speak or type, English to Twi to Yorùbá. '
-          'Sema understands you.',
+      eyebrow: 'intro.voice.eyebrow',
+      lead: 'intro.voice.lead',
+      emphasis: 'intro.voice.emphasis',
+      tail: 'intro.voice.tail',
+      body: 'intro.voice.body',
     ),
-    _IntroPage(
+    _IntroPageKey(
       asset: 'assets/illustrations/care.svg',
-      eyebrow: 'Trusted help',
-      lead: 'Care that ',
-      emphasis: 'works offline,',
-      tail: '\nwhen you need it most.',
-      body: 'First aid guides, nearby clinicians, family check-ins — '
-          'everything saved on your phone.',
+      eyebrow: 'intro.care.eyebrow',
+      lead: 'intro.care.lead',
+      emphasis: 'intro.care.emphasis',
+      tail: 'intro.care.tail',
+      body: 'intro.care.body',
     ),
   ];
 
-  bool get _isLast => _index == _pages.length - 1;
+  bool get _isLast => _index == _pageKeys.length - 1;
 
   void _next() {
     if (_isLast) {
       Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => const LanguagePickerScreen(),
-        ),
+        MaterialPageRoute(builder: (_) => const LanguagePickerScreen()),
       );
     } else {
       _controller.nextPage(
@@ -70,9 +68,7 @@ class _IntroCarouselScreenState extends State<IntroCarouselScreen> {
 
   void _skip() {
     Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => const LanguagePickerScreen(),
-      ),
+      MaterialPageRoute(builder: (_) => const LanguagePickerScreen()),
     );
   }
 
@@ -84,11 +80,11 @@ class _IntroCarouselScreenState extends State<IntroCarouselScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final s = LocaleScope.of(context).strings;
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
-            // Top bar — skip only (no back, since this is the entry).
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: Row(
@@ -99,9 +95,10 @@ class _IntroCarouselScreenState extends State<IntroCarouselScreen> {
                       onTap: _skip,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 8),
+                          horizontal: 6, vertical: 8,
+                        ),
                         child: Text(
-                          'Skip',
+                          s.t('common.skip'),
                           style: Theme.of(context).textTheme.labelLarge?.copyWith(
                                 color: SemaColors.inkMid,
                               ),
@@ -111,27 +108,23 @@ class _IntroCarouselScreenState extends State<IntroCarouselScreen> {
                 ],
               ),
             ),
-
-            // Pages
             Expanded(
               child: PageView.builder(
                 controller: _controller,
                 onPageChanged: (i) => setState(() => _index = i),
-                itemCount: _pages.length,
+                itemCount: _pageKeys.length,
                 physics: const BouncingScrollPhysics(),
-                itemBuilder: (_, i) => _IntroPageView(page: _pages[i]),
+                itemBuilder: (_, i) => _IntroPageView(page: _pageKeys[i], strings: s),
               ),
             ),
-
-            // Indicator
-            _DotIndicator(count: _pages.length, active: _index),
+            _DotIndicator(count: _pageKeys.length, active: _index),
             const SizedBox(height: 24),
-
-            // CTA
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
               child: SemaButton(
-                label: _isLast ? 'Pick your language' : 'Continue',
+                label: _isLast
+                    ? s.t('intro.cta.pickLanguage')
+                    : s.t('common.continue'),
                 onPressed: _next,
               ),
             ),
@@ -142,13 +135,13 @@ class _IntroCarouselScreenState extends State<IntroCarouselScreen> {
   }
 }
 
-class _IntroPage {
-  const _IntroPage({
+class _IntroPageKey {
+  const _IntroPageKey({
     required this.asset,
     required this.eyebrow,
     required this.lead,
     required this.emphasis,
-    this.tail = '',
+    required this.tail,
     required this.body,
   });
   final String asset;
@@ -160,12 +153,14 @@ class _IntroPage {
 }
 
 class _IntroPageView extends StatelessWidget {
-  const _IntroPageView({required this.page});
-  final _IntroPage page;
+  const _IntroPageView({required this.page, required this.strings});
+  final _IntroPageKey page;
+  final SemaStrings strings;
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final tail = page.tail.isEmpty ? '' : strings.t(page.tail);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 28),
       child: Column(
@@ -175,13 +170,11 @@ class _IntroPageView extends StatelessWidget {
           Expanded(
             child: Center(
               child: SvgPicture.asset(
-                page.asset,
-                width: 240,
-                height: 240,
+                page.asset, width: 240, height: 240,
               ),
             ),
           ),
-          Text(page.eyebrow, style: t.labelMedium),
+          Text(strings.t(page.eyebrow), style: t.labelMedium),
           const SizedBox(height: 8),
           RichText(
             text: TextSpan(
@@ -189,18 +182,18 @@ class _IntroPageView extends StatelessWidget {
                 fontSize: 32, height: 1.1, letterSpacing: -1.2,
               ),
               children: [
-                TextSpan(text: page.lead),
+                TextSpan(text: strings.t(page.lead)),
                 TextSpan(
-                  text: page.emphasis,
+                  text: strings.t(page.emphasis),
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
-                if (page.tail.isNotEmpty) TextSpan(text: page.tail),
+                if (tail.isNotEmpty) TextSpan(text: tail),
               ],
             ),
           ),
           const SizedBox(height: 12),
           Text(
-            page.body,
+            strings.t(page.body),
             style: t.bodyMedium?.copyWith(fontSize: 14.5, height: 1.5),
           ),
           const SizedBox(height: 24),
