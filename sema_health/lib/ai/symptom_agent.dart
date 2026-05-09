@@ -2,6 +2,7 @@ import '../data/seed/first_aid_repo.dart';
 import '../domain/triage/severity.dart';
 import '../domain/triage/triage_engine.dart';
 import '../domain/triage/triage_input.dart';
+import 'chat_agent.dart';
 import 'reply_formatter.dart';
 import 'safety_guard.dart';
 import 'sema_reply.dart';
@@ -30,7 +31,7 @@ import 'verbalizer.dart';
 /// stream — running it 30× per turn would burn cycles, and the bubble
 /// is rebuilt anyway when the guard repairs. If the guard repairs, the
 /// stream emits one extra (final) event with the repaired reply.
-class SymptomAgent {
+class SymptomAgent implements ChatAgent {
   SymptomAgent({
     required this.engine,
     required this.repo,
@@ -61,6 +62,7 @@ class SymptomAgent {
 
   /// Reply Sema sends right after the bio-profile sheet closes.
   /// Personalized when the profile has a `displayName`.
+  @override
   SemaReply greeting(BioProfile? profile) => _formatter.greeting(profile);
 
   /// Run a turn and stream progressive replies.
@@ -75,6 +77,7 @@ class SymptomAgent {
   ///   progressive token events, then the final.
   /// - On guard repair: one additional final event with the repaired
   ///   safe-template reply.
+  @override
   Stream<AgentTurn> respondStream({
     required String userText,
     required BioProfile? profile,
@@ -83,6 +86,17 @@ class SymptomAgent {
       final reply = _formatter.fallback();
       final guarded = _guard.check(reply);
       yield AgentTurn(reply: guarded.reply, extracted: const {});
+      return;
+    }
+
+    // Smalltalk fast-path: greetings/thanks/farewells get a friendly
+    // canned reply without engaging triage or the LLM. Without this, "hi"
+    // either falls through to the clinical clarifying question or hits
+    // Gemma in clinical-agent mode and produces awkward output.
+    final smalltalk = ReplyFormatter.detectSmalltalk(userText);
+    if (smalltalk != null) {
+      final reply = _formatter.smalltalk(smalltalk, profile: profile);
+      yield AgentTurn(reply: reply, extracted: const {});
       return;
     }
 
@@ -122,7 +136,7 @@ class SymptomAgent {
         // have already emitted a placeholder turn — the next yield
         // replaces it with the clarifying question.
       }
-      final reply = _formatter.fallback();
+      final reply = _formatter.fallback(extracted: extraction.slugs);
       final guarded = _guard.check(reply);
       yield AgentTurn(reply: guarded.reply, extracted: extraction.slugs);
       return;
@@ -188,6 +202,7 @@ class SymptomAgent {
   /// Future variant for callers (tests, single-shot use cases) that
   /// want only the final settled reply. Drains [respondStream] and
   /// returns the last emission.
+  @override
   Future<AgentTurn> respond({
     required String userText,
     required BioProfile? profile,

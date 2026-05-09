@@ -55,6 +55,11 @@ dependencies:
 
   #Resolves on-device paths for model files
   path_provider: ^2.1.5
+
+  # Streaming HTTPS download + sha256 verification for runtime ML models.
+  http: ^1.2.0
+  crypto: ^3.0.3
+  convert: ^3.1.1
   # Health centers map — native Flutter map, no WebView needed
   flutter_map: ^8.3.0
   latlong2: ^0.9.1

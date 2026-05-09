@@ -3,10 +3,28 @@ import 'package:flutter/material.dart';
 import '../data/seed.dart';
 import '../i18n/locale_scope.dart';
 import '../i18n/strings.dart';
+import '../ml/model_downloader.dart';
 import '../theme/tokens.dart';
+import '../widgets/model_download_sheet.dart';
 import '../widgets/press_scale.dart';
 import '../widgets/sema_button.dart';
 import 'welcome_screen.dart';
+
+/// Public manifest URL for the runtime ML models.
+/// Bucket rules grant `allow read: if true;` on `models/**`.
+const _modelsManifestUrl =
+    'https://firebasestorage.googleapis.com/v0/b/sema-health-2b88b.firebasestorage.app/o/models%2Fv1%2Fmanifest.json?alt=media';
+
+/// Maps a picker display code (`tw`, `sw`, …) to the model code used by
+/// the manifest and on-device file layout (`aka`, `swh`). Languages
+/// without ML models map to `null` and skip the download flow.
+String? _modelCodeFor(String displayCode) => switch (displayCode) {
+      'tw' => 'aka',
+      'sw' => 'swh',
+      'en' => 'eng',
+      'fr' => 'fra',
+      _ => null,
+    };
 
 /// Bespoke language picker — penultimate step of onboarding.
 ///
@@ -24,6 +42,60 @@ class LanguagePickerScreen extends StatefulWidget {
 
 class _LanguagePickerScreenState extends State<LanguagePickerScreen> {
   int _index = 0;
+  bool _continueBusy = false;
+  ModelDownloader? _downloader;
+
+  ModelDownloader _ensureDownloader() =>
+      _downloader ??= ModelDownloader(manifestUrl: _modelsManifestUrl);
+
+  @override
+  void dispose() {
+    _downloader?.dispose();
+    super.dispose();
+  }
+
+  /// If the picked language has ML models, make sure they're on disk
+  /// before pushing Welcome. For en/fr/ga/yo (no models yet) we just
+  /// commit the selection and proceed.
+  Future<void> _onContinue() async {
+    final modelCode = _modelCodeFor(_selected.code);
+    if (modelCode == null) {
+      _commitAndProceed();
+      return;
+    }
+
+    setState(() => _continueBusy = true);
+    try {
+      final downloader = _ensureDownloader();
+      final ready = await downloader.isLanguageReady(modelCode);
+      if (ready) {
+        _commitAndProceed();
+        return;
+      }
+      if (!mounted) return;
+      final ok = await showModelDownloadSheet(
+        context: context,
+        downloader: downloader,
+        langCode: modelCode,
+        langDisplayName: _selected.name,
+      );
+      if (ok && mounted) _commitAndProceed();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Couldn\'t prepare models: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _continueBusy = false);
+    }
+  }
+
+  void _commitAndProceed() {
+    LocaleScope.read(context).setLanguage(_selected);
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const WelcomeScreen()),
+    );
+  }
 
   // One accent per language — the hero card morphs to this surface on select.
   static const _accents = <SemaAccent>[
@@ -132,16 +204,7 @@ class _LanguagePickerScreenState extends State<LanguagePickerScreen> {
               padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
               child: SemaButton(
                 label: previewStrings.f('lang.continueIn', [_selected.name]),
-                onPressed: () {
-                  // Commit the selection to the app-wide controller before
-                  // pushing welcome — the rest of the app reads from scope.
-                  LocaleScope.read(context).setLanguage(_selected);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const WelcomeScreen(),
-                    ),
-                  );
-                },
+                onPressed: _continueBusy ? null : _onContinue,
               ),
             ),
           ],

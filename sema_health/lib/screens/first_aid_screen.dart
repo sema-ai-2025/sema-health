@@ -93,9 +93,46 @@ List<_TileData> _tilesFor(FirstAidRepo repo) {
     return _cachedTiles!;
   }
   _cachedRepo = repo;
-  final ordered = repo.all.toList()
-    ..sort((a, b) => b.severity.index.compareTo(a.severity.index));
+  final ordered = _interleaveBySeverity(repo.all.toList());
   return _cachedTiles = [for (final e in ordered) _TileData.from(e)];
+}
+
+/// Bucket entries by severity, then round-robin through the buckets so
+/// the grid surfaces a *mix* (red emergency, amber caution, sand
+/// self-care…) instead of a wall of red.
+///
+/// The featured card still ends up showing the highest-severity entry
+/// because emergencies are pulled first in each round — clinically
+/// right (the most critical thing stays prominent), but the visible
+/// grid below it alternates colors and severities so users learn the
+/// catalog isn't only "panic" content.
+///
+/// Within each severity bucket we keep the entries' incoming order
+/// (typically the YAML order) so the result is deterministic across
+/// rebuilds — important since `_cachedTiles` keys off identity.
+List<FirstAidEntry> _interleaveBySeverity(List<FirstAidEntry> all) {
+  final buckets = <Severity, List<FirstAidEntry>>{
+    for (final s in Severity.values) s: <FirstAidEntry>[],
+  };
+  for (final e in all) {
+    buckets[e.severity]!.add(e);
+  }
+  // Round-robin order: emergency → high → medium → low → repeat.
+  // Severity.values is enum-declaration order; reverse so most-urgent
+  // pops first and the featured card lands on it.
+  final order = Severity.values.reversed.toList();
+  final out = <FirstAidEntry>[];
+  var added = true;
+  while (added) {
+    added = false;
+    for (final s in order) {
+      final bucket = buckets[s]!;
+      if (bucket.isEmpty) continue;
+      out.add(bucket.removeAt(0));
+      added = true;
+    }
+  }
+  return out;
 }
 
 class _TileData {
