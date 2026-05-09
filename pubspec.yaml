@@ -125,6 +125,11 @@ flutter:
     - assets/map_tiles/12/1239/
     - assets/map_tiles/12/1240/
     - assets/map_tiles/12/1241/
+    - assets/map_tiles/13/2454/
+    - assets/map_tiles/13/2455/
+    - assets/map_tiles/13/2456/
+    - assets/map_tiles/13/2457/
+    - assets/map_tiles/13/2458/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
