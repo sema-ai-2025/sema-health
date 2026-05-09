@@ -1,3 +1,13 @@
-
+.DS_Store
+.dart_tool/
+.flutter-plugins-dependencies
+.vscode/
+build/
 
 ui-patterns
+
+# Dev scratch — only specific scripts are tracked, everything else stays local.
+junk/*
+!junk/cmd.cmd
+!junk/download_tiles.py
+!junk/tz.py
