@@ -46,3 +46,6 @@ app.*.map.json
 /junk/
 
 ui-patterns
+
+# Map tiles — too large for the repo; generated/downloaded locally
+assets/map_tiles/
