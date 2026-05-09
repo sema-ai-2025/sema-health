@@ -107,7 +107,7 @@ class _HealthMapScreenState extends State<HealthMapScreen> {
                   tileProvider: AssetTileProvider(),
                   userAgentPackageName: 'com.sema.health',
                   minNativeZoom: 8,
-                  maxNativeZoom: 10,
+                  maxNativeZoom: 13,
                   errorTileCallback: (_, _, _) {},
                 ),
                 MarkerLayer(

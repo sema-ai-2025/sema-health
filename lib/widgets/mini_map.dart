@@ -88,7 +88,7 @@ class _MiniMapState extends State<MiniMap> {
           tileProvider: AssetTileProvider(),
           userAgentPackageName: 'com.sema.health',
           minNativeZoom: 8,
-          maxNativeZoom: 10,
+          maxNativeZoom: 13,
           errorTileCallback: (_, _, _) {},
         ),
         if (widget.centers.isNotEmpty)
