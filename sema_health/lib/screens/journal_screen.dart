@@ -28,6 +28,7 @@ class JournalScreen extends StatefulWidget {
 
 class _JournalScreenState extends State<JournalScreen> {
   late Future<_JournalView> _view;
+  ConversationStore? _store;
 
   @override
   void initState() {
@@ -35,8 +36,28 @@ class _JournalScreenState extends State<JournalScreen> {
     _view = _load();
   }
 
+  @override
+  void dispose() {
+    _store?.changes.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  /// Re-fetch when ConversationStore tells us the DB changed. The
+  /// JournalScreen lives inside an IndexedStack so its initState only
+  /// runs once — without this listener, conversations saved while the
+  /// app is open never appear until pull-to-refresh.
+  void _onStoreChanged() {
+    if (!mounted) return;
+    setState(() => _view = _load());
+  }
+
   Future<_JournalView> _load() async {
     final store = await ConversationStore.open();
+    if (_store != store) {
+      _store?.changes.removeListener(_onStoreChanged);
+      store.changes.addListener(_onStoreChanged);
+      _store = store;
+    }
     final convs = await store.recentConversations();
     final summaries = <_SessionRow>[];
     for (final c in convs) {

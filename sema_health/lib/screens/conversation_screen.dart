@@ -3,15 +3,18 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../ai/agent_provider.dart';
+import '../ai/chat_agent.dart';
 import '../ai/sema_reply.dart';
-import '../ai/symptom_agent.dart';
 import '../data/conversation/chat_message.dart';
 import '../data/conversation/conversation_store.dart';
 import '../data/profile/bio_profile_store.dart';
 import '../data/seed/first_aid_repo_provider.dart';
 import '../domain/triage/triage_input.dart';
 import '../i18n/locale_scope.dart';
+import '../services/voice_input.dart';
+import '../services/voice_output.dart';
 import '../theme/tokens.dart';
+import '../util/text_clean.dart';
 import '../widgets/bio_profile_sheet.dart';
 import '../widgets/first_aid_detail_sheet.dart';
 import '../widgets/press_scale.dart';
@@ -30,13 +33,21 @@ class ConversationScreen extends StatefulWidget {
 class _ConversationScreenState extends State<ConversationScreen> {
   final _scroll = ScrollController();
 
-  SymptomAgent? _agent;
+  ChatAgent? _agent;
   ConversationStore? _store;
   int? _conversationId;
   Stream<List<ChatMessage>>? _stream;
   bool _thinking = false;
   bool _greeted = false;
   Object? _bootstrapError;
+
+  /// Mic + STT pipeline. Null when the active locale has no on-device
+  /// ASR model (en/fr/yo/ga); the composer's mic icon is hidden then.
+  VoiceInput? _voiceInput;
+
+  /// TTS + speaker pipeline. Same locale gating as [_voiceInput] —
+  /// null hides the play button on Sema bubbles.
+  VoiceOutput? _voiceOutput;
 
   @override
   void initState() {
@@ -49,27 +60,48 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void dispose() {
     BioProfileStore.instance.listenable.removeListener(_onProfileChanged);
     _scroll.dispose();
+    // Voice controllers hold native handles (mic recorder, ORT sessions,
+    // audio player). Tear them down so leaving the chat actually frees
+    // the mic and the ASR/TTS model memory.
+    _voiceInput?.dispose();
+    _voiceOutput?.dispose();
     super.dispose();
   }
 
   Future<void> _bootstrap() async {
     try {
+      // Resolve the agent for the locale active at chat-open time.
+      // Switching language mid-session won't hot-swap the agent — the
+      // user reopens the chat to pick up MT (or its absence). Acceptable
+      // for v1; the alternative is rebuilding the wrapper on every
+      // notifier tick, which would tear down a half-streamed turn.
+      final localeCode = LocaleScope.read(context).language.code;
       final results = await Future.wait([
-        symptomAgentFuture(),
+        symptomAgentFuture(localeCode: localeCode),
         ConversationStore.open(),
       ]);
       if (!mounted) return;
-      final agent = results[0] as SymptomAgent;
+      final agent = results[0] as ChatAgent;
       final store = results[1] as ConversationStore;
       final convId = await store.getOrCreateActive(
         profileLabel: BioProfileStore.instance.current?.displayName,
       );
+      // Voice is only wired for locales with on-device STT/TTS bundles
+      // (currently sw / tw). For everything else the controllers stay
+      // null and the mic + play affordances simply don't render.
+      final voiceCode = VoiceInput.voiceCodeFor(localeCode);
+      final voiceIn =
+          voiceCode == null ? null : VoiceInput(langCode: voiceCode);
+      final voiceOut =
+          voiceCode == null ? null : VoiceOutput(langCode: voiceCode);
       if (!mounted) return;
       setState(() {
         _agent = agent;
         _store = store;
         _conversationId = convId;
         _stream = store.watch(convId);
+        _voiceInput = voiceIn;
+        _voiceOutput = voiceOut;
       });
       if (!BioProfileStore.instance.hasProfile) {
         await BioProfileSheet.show(context);
@@ -198,6 +230,50 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
+  /// Speak the reply's body via on-device TTS. We only voice the body
+  /// (not headline / steps / donts / cta) — playing the structured
+  /// list aloud sounded jarring in usability testing on the debug
+  /// screen, and clinical steps are easier to read than to hear.
+  Future<void> _playReply(SemaReply reply) async {
+    final voice = _voiceOutput;
+    if (voice == null) return;
+    final text = reply.body.trim();
+    if (text.isEmpty) return;
+    await voice.speak(text);
+  }
+
+  /// Start a fresh conversation. The current one is preserved in the
+  /// journal — `startNew` just creates a new row and flips the active
+  /// id, it doesn't delete anything. We also stop any in-flight TTS
+  /// and cancel a recording in progress so the previous chat's audio
+  /// state doesn't leak into the new one.
+  Future<void> _startNewChat() async {
+    final store = _store;
+    if (store == null) return;
+    if (_thinking) return;
+
+    await _voiceOutput?.stop();
+    await _voiceInput?.cancel();
+
+    final newId = await store.startNew(
+      profileLabel: BioProfileStore.instance.current?.displayName,
+    );
+    if (!mounted) return;
+    setState(() {
+      _conversationId = newId;
+      _stream = store.watch(newId);
+      _greeted = false;
+    });
+    await _ensureGreeting();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Started a new chat. The previous one is in your journal.'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _onOpenEntry(String entryRef) async {
     final repo = await firstAidRepoFuture();
     final entry = repo.getById(entryRef);
@@ -242,6 +318,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     ],
                   ),
                 ),
+                _RoundIcon(
+                  icon: PhosphorIconsRegular.notePencil,
+                  // Disabled while a turn is in flight — starting a new
+                  // chat mid-stream would orphan the persisted reply
+                  // updates from the agent's stream loop.
+                  onTap: (_store != null && !_thinking) ? _startNewChat : null,
+                ),
+                const SizedBox(width: 8),
                 _ProfilePill(
                   onTap: () => BioProfileSheet.show(
                     context,
@@ -270,6 +354,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                             scroll: _scroll,
                             onCta: _onCta,
                             onOpenEntry: _onOpenEntry,
+                            onPlay: _voiceOutput == null ? null : _playReply,
                           );
                         },
                       ),
@@ -277,6 +362,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           _Composer(
             onSend: _send,
             enabled: _agent != null && _stream != null && !_thinking,
+            voice: _voiceInput,
           ),
         ],
       ),
@@ -359,6 +445,7 @@ class _Transcript extends StatelessWidget {
     required this.scroll,
     required this.onCta,
     required this.onOpenEntry,
+    this.onPlay,
   });
 
   final List<ChatMessage> msgs;
@@ -366,6 +453,10 @@ class _Transcript extends StatelessWidget {
   final ScrollController scroll;
   final void Function(ReplyCta) onCta;
   final void Function(String) onOpenEntry;
+
+  /// Optional play-aloud handler. Non-null only for locales with TTS
+  /// support; the bubble shows a speaker affordance when present.
+  final void Function(SemaReply reply)? onPlay;
 
   @override
   Widget build(BuildContext context) {
@@ -398,6 +489,7 @@ class _Transcript extends StatelessWidget {
                   reply: m.reply,
                   onCtaTap: onCta,
                   onOpenEntry: onOpenEntry,
+                  onPlayAudio: onPlay,
                 ),
                 const SizedBox(height: 4),
                 Padding(
@@ -544,19 +636,26 @@ class _DotState extends State<_Dot> with SingleTickerProviderStateMixin {
 class _RoundIcon extends StatelessWidget {
   const _RoundIcon({required this.icon, required this.onTap});
   final IconData icon;
-  final VoidCallback onTap;
+
+  /// Null disables the button (greyed-out icon, taps are no-ops).
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onTap != null;
     return PressScale(
-      onTap: onTap,
+      onTap: onTap ?? () {},
       child: Container(
         width: 40, height: 40,
         decoration: const BoxDecoration(
           color: SemaColors.card, shape: BoxShape.circle,
         ),
         alignment: Alignment.center,
-        child: Icon(icon, size: 17, color: SemaColors.ink),
+        child: Icon(
+          icon,
+          size: 17,
+          color: enabled ? SemaColors.ink : SemaColors.inkSoft,
+        ),
       ),
     );
   }
@@ -674,24 +773,32 @@ class _PlainBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final maxW = MediaQuery.of(context).size.width * 0.78;
+    final cleaned = stripEmDashes(text);
+    // Sema-side messages render flush against the page background so the
+    // chat reads as a conversation, not a stack of bubbles. User
+    // messages keep the dark pill so authorship is unambiguous.
     return Column(
       crossAxisAlignment:
           fromMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
         Container(
           constraints: BoxConstraints(maxWidth: maxW),
-          padding: const EdgeInsets.fromLTRB(15, 11, 15, 12),
-          decoration: BoxDecoration(
-            color: fromMe ? SemaColors.ink : SemaColors.card,
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(20),
-              topRight: const Radius.circular(20),
-              bottomLeft: Radius.circular(fromMe ? 20 : 6),
-              bottomRight: Radius.circular(fromMe ? 6 : 20),
-            ),
-          ),
+          padding: fromMe
+              ? const EdgeInsets.fromLTRB(15, 11, 15, 12)
+              : EdgeInsets.zero,
+          decoration: fromMe
+              ? const BoxDecoration(
+                  color: SemaColors.ink,
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(20),
+                    topRight: Radius.circular(20),
+                    bottomLeft: Radius.circular(20),
+                    bottomRight: Radius.circular(6),
+                  ),
+                )
+              : null,
           child: Text(
-            text,
+            cleaned,
             style: TextStyle(
               fontFamily: 'Plus Jakarta Sans',
               fontSize: 14.5,
@@ -720,9 +827,19 @@ class _PlainBubble extends StatelessWidget {
 }
 
 class _Composer extends StatefulWidget {
-  const _Composer({required this.onSend, required this.enabled});
+  const _Composer({
+    required this.onSend,
+    required this.enabled,
+    this.voice,
+  });
+
   final ValueChanged<String> onSend;
   final bool enabled;
+
+  /// Mic + STT controller. Null when the active locale lacks an
+  /// on-device ASR model — the composer then renders the morphing
+  /// mic/send circle as send-only.
+  final VoiceInput? voice;
 
   @override
   State<_Composer> createState() => _ComposerState();
@@ -731,6 +848,8 @@ class _Composer extends StatefulWidget {
 class _ComposerState extends State<_Composer> {
   final _controller = TextEditingController();
   bool _hasText = false;
+  bool _recording = false;
+  bool _transcribing = false;
 
   @override
   void initState() {
@@ -747,6 +866,9 @@ class _ComposerState extends State<_Composer> {
   void dispose() {
     _controller.removeListener(_onChanged);
     _controller.dispose();
+    // If the user backs out mid-record, drop the captured audio so the
+    // mic doesn't keep streaming after the screen is gone.
+    if (_recording) widget.voice?.cancel();
     super.dispose();
   }
 
@@ -757,10 +879,73 @@ class _ComposerState extends State<_Composer> {
     widget.onSend(text);
   }
 
+  Future<void> _toggleRecord() async {
+    final voice = widget.voice;
+    if (voice == null) return;
+    if (_recording) {
+      // Stop → run ASR → fill the text field. We don't auto-send: the
+      // user reviews the transcript first (a misheard "fever"/"liver"
+      // shouldn't reach triage without a glance).
+      setState(() {
+        _recording = false;
+        _transcribing = true;
+      });
+      final text = await voice.stop();
+      if (!mounted) return;
+      setState(() => _transcribing = false);
+      if (text.isNotEmpty) {
+        _controller.text = text;
+        _controller.selection = TextSelection.collapsed(offset: text.length);
+      } else if (voice.lastError != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(voice.lastError.toString())),
+        );
+      }
+      return;
+    }
+    final ok = await voice.start();
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            voice.lastError?.toString() ?? "Couldn't start the mic.",
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() => _recording = true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = LocaleScope.of(context).strings;
-    final canSend = _hasText && widget.enabled;
+    final canSend = _hasText && widget.enabled && !_recording;
+    final voice = widget.voice;
+    final canRecord = voice != null && widget.enabled && !_transcribing;
+    // The right circle has three modes:
+    //  - send  : there's text to send
+    //  - mic   : empty + voice supported (tap to record)
+    //  - mic-stop : currently recording (tap to stop+transcribe)
+    // We branch on _hasText first so an in-progress draft always wins
+    // over the mic affordance, even mid-record (very edge-case).
+    final IconData rightIcon;
+    final Color rightBg;
+    final VoidCallback? rightTap;
+    if (_hasText) {
+      rightIcon = PhosphorIconsFill.paperPlaneRight;
+      rightBg = canSend ? SemaColors.ink : SemaColors.inkSoft;
+      rightTap = canSend ? _send : null;
+    } else if (_recording) {
+      rightIcon = PhosphorIconsFill.stop;
+      rightBg = SemaColors.danger;
+      rightTap = canRecord ? _toggleRecord : null;
+    } else {
+      rightIcon = PhosphorIconsBold.microphone;
+      rightBg = canRecord ? SemaColors.ink : SemaColors.inkSoft;
+      rightTap = canRecord ? _toggleRecord : null;
+    }
     return SafeArea(
       top: false,
       child: Padding(
@@ -782,15 +967,29 @@ class _ComposerState extends State<_Composer> {
                         controller: _controller,
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _send(),
-                        enabled: widget.enabled,
+                        // Lock the field while recording / running ASR
+                        // so a stray keystroke can't race against the
+                        // transcript being injected.
+                        enabled: widget.enabled &&
+                            !_recording &&
+                            !_transcribing,
                         decoration: InputDecoration(
-                          hintText: s.t('chat.typeMessage'),
+                          hintText: _recording
+                              ? 'Listening…'
+                              : (_transcribing
+                                  ? 'Transcribing…'
+                                  : s.t('chat.typeMessage')),
                           border: InputBorder.none,
                           isDense: true,
-                          hintStyle: const TextStyle(
+                          hintStyle: TextStyle(
                             fontSize: 14,
-                            color: SemaColors.inkMuted,
+                            color: _recording
+                                ? SemaColors.danger
+                                : SemaColors.inkMuted,
                             letterSpacing: -0.1,
+                            fontWeight: _recording
+                                ? FontWeight.w600
+                                : FontWeight.w400,
                           ),
                         ),
                         style: const TextStyle(
@@ -829,16 +1028,16 @@ class _ComposerState extends State<_Composer> {
               ),
             ),
             const SizedBox(width: 10),
-            // Right circle morphs: mic when the field is empty, send
-            // when the user has typed something. Same circle stays put;
-            // AnimatedSwitcher cross-fades the icon.
+            // The right circle stays put; AnimatedSwitcher cross-fades
+            // between send / mic / stop. Recording state turns the
+            // bubble red so the user can't miss that the mic is hot.
             PressScale(
-              onTap: canSend ? _send : () {},
+              onTap: rightTap ?? () {},
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 width: 48, height: 48,
                 decoration: BoxDecoration(
-                  color: canSend ? SemaColors.ink : SemaColors.inkSoft,
+                  color: rightBg,
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
@@ -849,10 +1048,8 @@ class _ComposerState extends State<_Composer> {
                     child: FadeTransition(opacity: anim, child: child),
                   ),
                   child: Icon(
-                    _hasText
-                        ? PhosphorIconsFill.paperPlaneRight
-                        : PhosphorIconsBold.microphone,
-                    key: ValueKey(_hasText),
+                    rightIcon,
+                    key: ValueKey(rightIcon),
                     color: Colors.white,
                     size: 20,
                   ),

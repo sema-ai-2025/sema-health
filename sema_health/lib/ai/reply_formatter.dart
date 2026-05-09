@@ -77,30 +77,87 @@ class ReplyFormatter {
   SemaReply greeting(BioProfile? profile) {
     final name = profile?.displayName?.trim();
     final hello = (name != null && name.isNotEmpty)
-        ? "Hey — I'm Sema, and I'm here for $name."
-        : "Hey — I'm Sema. Glad you're here.";
+        ? "Hey, I'm Sema, and I'm here for $name."
+        : "Hey, I'm Sema. Glad you're here.";
     return SemaReply(
       tone: ReplyTone.calm,
       headline: hello,
-      body: "Just tell me what's going on in your own words — what "
+      body: "Just tell me what's going on in your own words: what "
           "hurts, when it started, how it feels. We'll figure it out "
           "together. If something's bleeding or burnt, I can walk you "
           "through first aid step by step.",
     );
   }
 
+  /// Conversational reply for greetings, thanks, and farewells. Skips
+  /// triage entirely — the LLM would only sound stilted answering "hi".
+  SemaReply smalltalk(SmalltalkKind kind, {BioProfile? profile}) {
+    final name = profile?.displayName?.trim();
+    final youAre = (name != null && name.isNotEmpty) ? ', $name' : '';
+    return switch (kind) {
+      SmalltalkKind.greeting => SemaReply(
+          tone: ReplyTone.calm,
+          headline: 'Hey$youAre',
+          body: "Good to hear from you. Whenever you're ready, tell me "
+              "what's going on: what hurts, when it started, how it feels.",
+        ),
+      SmalltalkKind.thanks => SemaReply(
+          tone: ReplyTone.calm,
+          headline: 'Anytime',
+          body: "I'm right here if anything else comes up.",
+        ),
+      SmalltalkKind.farewell => SemaReply(
+          tone: ReplyTone.calm,
+          headline: 'Take care$youAre',
+          body: "I'll be here when you need me again.",
+        ),
+      SmalltalkKind.howAreYou => SemaReply(
+          tone: ReplyTone.calm,
+          headline: "I'm doing well, thanks for asking",
+          body: "More importantly, how are you feeling? If something's "
+              "off, walk me through it.",
+        ),
+    };
+  }
+
   /// Used when the triage engine returns null (extracted slugs didn't
-  /// match any rule). Mirrors the YAML's `no-match-fallback` rule but
-  /// gives us a place to inject conversational variations later.
-  SemaReply fallback({String? hint}) {
+  /// match any rule). When [extracted] is non-empty we acknowledge the
+  /// named symptoms and ask the two universal clinical follow-ups
+  /// (onset + 1-10 severity) instead of a generic clarifying question
+  /// — gives the chat a "Sema heard me" feel without requiring per-
+  /// symptom question banks.
+  SemaReply fallback({String? hint, Set<String> extracted = const {}}) {
+    if (extracted.isEmpty) {
+      return SemaReply(
+        tone: ReplyTone.calm,
+        headline: 'Walk me through that',
+        body: hint ??
+            "I want to make sure I understand. What's hurting, when did "
+                "it start, and how does it feel (sharp, dull, getting "
+                "worse)? Take your time.",
+      );
+    }
+    final label = _joinSymptoms(extracted);
     return SemaReply(
       tone: ReplyTone.calm,
-      headline: 'Walk me through that',
+      headline: 'Got it: $label',
       body: hint ??
-          "I want to make sure I understand. What's hurting, when did "
-              "it start, and how does it feel — sharp, dull, getting "
-              "worse? Take your time.",
+          "Two quick things to help me figure this out: how long has "
+              "it been going on, and on a 1-10 scale, how bad is the "
+              "worst of it right now?",
     );
+  }
+
+  /// Slugs → readable phrase. "back-pain", "headache" → "back pain and
+  /// headache". Three+ uses Oxford comma so it reads like a sentence.
+  static String _joinSymptoms(Set<String> slugs) {
+    final words = slugs.map((s) => s.replaceAll('-', ' ')).toList();
+    return switch (words.length) {
+      0 => '',
+      1 => words.first,
+      2 => '${words.first} and ${words.last}',
+      _ => '${words.take(words.length - 1).join(', ')}, and ${words.last}',
+    };
   }
 
   // ─── Helpers ────────────────────────────────────────────────────
@@ -114,17 +171,17 @@ class ReplyFormatter {
       // Pregnancy bleeding has a special headline — not in the KG
       // entry's title.
       if (outcome.ruleId == 'pregnancy-vaginal-bleeding') {
-        return "Okay — this is a pregnancy emergency";
+        return "Okay, this is a pregnancy emergency";
       }
       if (outcome.ruleId == 'infant-fever') {
         return "Let's get the baby to a clinic now";
       }
       if (entry != null) return 'Sounds like ${_lc(entry.title)}.';
-      return "This is urgent — let's get help now";
+      return "This is urgent, let's get help now";
     }
     if (outcome.severity == Severity.high) {
       if (entry != null) {
-        return "Sounds like ${_lc(entry.title)} — let's get you to a clinician";
+        return "Sounds like ${_lc(entry.title)}. Let's get you to a clinician";
       }
       return "Best to see a clinician for this one";
     }
@@ -177,6 +234,49 @@ class ReplyFormatter {
         .toList();
   }
 
+  /// Detects short social messages so we can answer them conversationally
+  /// instead of feeding "hi" through the clinical pipeline. Returns null
+  /// when the text looks like an actual symptom report.
+  ///
+  /// Heuristic, not exhaustive — keep entries short and high-precision so
+  /// we never mis-classify a real complaint as smalltalk.
+  static SmalltalkKind? detectSmalltalk(String text) {
+    final t = text.trim().toLowerCase();
+    if (t.isEmpty || t.length > 40) return null;
+    // Strip trailing punctuation: "hi!" / "hello." → "hi" / "hello"
+    final stripped = t.replaceAll(RegExp(r'[!?.,;:\s]+$'), '');
+    if (_greetings.contains(stripped)) return SmalltalkKind.greeting;
+    if (_thanks.contains(stripped)) return SmalltalkKind.thanks;
+    if (_farewells.contains(stripped)) return SmalltalkKind.farewell;
+    if (_howAreYou.any((p) => stripped == p)) return SmalltalkKind.howAreYou;
+    return null;
+  }
+
+  static const _greetings = <String>{
+    'hi', 'hii', 'hiii', 'hello', 'hey', 'heya', 'yo', 'sup',
+    'good morning', 'morning', 'good afternoon', 'afternoon',
+    'good evening', 'evening', 'gm', 'ge',
+    'habari', 'jambo', 'mambo', 'salama', // sw greetings
+    'akwaaba', 'maakye', 'maaha', 'maadwo', // tw greetings
+  };
+
+  static const _thanks = <String>{
+    'thanks', 'thank you', 'ty', 'thx', 'tysm',
+    'asante', 'asante sana', // sw
+    'medaase', 'meda wo ase', // tw
+  };
+
+  static const _farewells = <String>{
+    'bye', 'goodbye', 'see ya', 'see you', 'cya', 'gn', 'good night',
+    'kwaheri', // sw
+    'nante yiye', // tw
+  };
+
+  static const _howAreYou = <String>{
+    'how are you', 'how are u', 'how r u', 'how you doing',
+    'how are you doing', 'whats up', "what's up", 'wassup',
+  };
+
   ReplyCta? _ctaFor(TriageOutcome outcome, FirstAidEntry? entry) {
     return switch (outcome.escalation) {
       Escalation.callEmergency =>
@@ -198,5 +298,8 @@ class ReplyFormatter {
             ),
     };
   }
-
 }
+
+/// Categories the smalltalk fast-path can route to. Each gets its own
+/// canned reply via [ReplyFormatter.smalltalk].
+enum SmalltalkKind { greeting, thanks, farewell, howAreYou }

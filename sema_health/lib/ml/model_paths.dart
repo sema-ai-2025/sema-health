@@ -74,6 +74,27 @@ class ModelPaths {
     return await f.exists() ? f : null;
   }
 
+  /// NLLB-200 ONNX encoder. Same `<root>/mt/` directory holds the
+  /// decoder + tokenizer files alongside it.
+  Future<File?> mtEncoder() async {
+    final f = File('${_root.path}/mt/encoder_model.onnx');
+    return await f.exists() ? f : null;
+  }
+
+  /// NLLB-200 ONNX decoder (no-cache export — recomputes the full
+  /// decoder forward pass each step).
+  Future<File?> mtDecoder() async {
+    final f = File('${_root.path}/mt/decoder_model.onnx');
+    return await f.exists() ? f : null;
+  }
+
+  /// HuggingFace fast-tokenizer JSON for NLLB. Holds vocab + ranked
+  /// merges + special tokens (including the 200 NLLB language tokens).
+  Future<File?> mtTokenizer() async {
+    final f = File('${_root.path}/mt/tokenizer.json');
+    return await f.exists() ? f : null;
+  }
+
   /// Used by the inspector + setup screens to tell the user how to get
   /// model files into the app's sandbox.
   ///
@@ -108,6 +129,25 @@ Push the Gemma model via /data/local/tmp/ then copy in as the app's UID:
   adb shell "run-as com.example.sema_health cp /data/local/tmp/$variant.task files/models/llm/"
 
   adb shell "rm /data/local/tmp/$variant.task"
+
+App-side root: $root
+''';
+
+  /// Push hint for the NLLB-200 MT bundle. Three files (encoder +
+  /// decoder + tokenizer.json) all land in `<root>/mt/`.
+  String mtPushHint() => '''
+Push NLLB-200 (encoder + decoder + tokenizer) via /data/local/tmp/:
+
+  adb push models/mt/encoder_model.onnx   /data/local/tmp/
+  adb push models/mt/decoder_model.onnx   /data/local/tmp/
+  adb push models/mt/tokenizer.json       /data/local/tmp/
+
+  adb shell "run-as com.example.sema_health mkdir -p files/models/mt"
+  adb shell "run-as com.example.sema_health cp /data/local/tmp/encoder_model.onnx files/models/mt/"
+  adb shell "run-as com.example.sema_health cp /data/local/tmp/decoder_model.onnx files/models/mt/"
+  adb shell "run-as com.example.sema_health cp /data/local/tmp/tokenizer.json     files/models/mt/"
+
+  adb shell "rm /data/local/tmp/encoder_model.onnx /data/local/tmp/decoder_model.onnx /data/local/tmp/tokenizer.json"
 
 App-side root: $root
 ''';

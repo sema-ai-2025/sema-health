@@ -3,6 +3,7 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../ai/sema_reply.dart';
 import '../theme/tokens.dart';
+import '../util/text_clean.dart';
 import 'press_scale.dart';
 
 /// Rich Sema-side chat bubble. The plain Sema/user-text bubble in
@@ -21,6 +22,7 @@ class SemaReplyBubble extends StatelessWidget {
     this.onCtaTap,
     this.onOpenEntry,
     this.onOpenAudit,
+    this.onPlayAudio,
   });
 
   final SemaReply reply;
@@ -39,16 +41,26 @@ class SemaReplyBubble extends StatelessWidget {
   /// The chat owner opens [AuditDrawer].
   final void Function(SemaReply reply)? onOpenAudit;
 
+  /// Called when the user taps the play-aloud affordance. Non-null
+  /// only when the active locale has on-device TTS — the bubble hides
+  /// the speaker icon when null. The chat owner runs the TTS pipeline.
+  final void Function(SemaReply reply)? onPlayAudio;
+
   @override
   Widget build(BuildContext context) {
     final tone = reply.tone;
     final maxW = MediaQuery.of(context).size.width * 0.86;
+    // Calm replies blend into the page so the chat doesn't read as a
+    // stack of cards. Caution + emergency keep their fill so clinical
+    // severity stays visually distinct.
+    final isCalm = tone == ReplyTone.calm;
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: maxW),
       child: Container(
         decoration: BoxDecoration(
           color: _surfaceFor(tone),
-          borderRadius: BorderRadius.circular(SemaRadii.l),
+          borderRadius:
+              isCalm ? null : BorderRadius.circular(SemaRadii.l),
           border: tone == ReplyTone.emergency
               ? Border.all(color: SemaColors.danger, width: 1.4)
               : null,
@@ -59,14 +71,16 @@ class SemaReplyBubble extends StatelessWidget {
           children: [
             if (tone == ReplyTone.emergency) const _EmergencyStripe(),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              padding: isCalm
+                  ? EdgeInsets.zero
+                  : const EdgeInsets.fromLTRB(16, 14, 16, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _Headline(reply: reply),
                   const SizedBox(height: 6),
                   Text(
-                    reply.body,
+                    stripEmDashes(reply.body),
                     style: const TextStyle(
                       fontFamily: 'Plus Jakarta Sans',
                       fontSize: 14,
@@ -93,7 +107,8 @@ class SemaReplyBubble extends StatelessWidget {
                     ),
                   ],
                   if ((reply.entryRef != null && reply.cta?.entryRef == null) ||
-                      reply.audit != null)
+                      reply.audit != null ||
+                      onPlayAudio != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 10),
                       child: Row(
@@ -127,6 +142,10 @@ class SemaReplyBubble extends StatelessWidget {
                               ),
                             ),
                           const Spacer(),
+                          if (onPlayAudio != null && reply.body.trim().isNotEmpty)
+                            _PlayButton(onTap: () => onPlayAudio!(reply)),
+                          if (onPlayAudio != null && reply.audit != null)
+                            const SizedBox(width: 8),
                           if (reply.audit != null)
                             _AuditButton(
                               onTap: () => onOpenAudit?.call(reply),
@@ -144,7 +163,7 @@ class SemaReplyBubble extends StatelessWidget {
   }
 
   Color _surfaceFor(ReplyTone t) => switch (t) {
-        ReplyTone.calm => SemaColors.card,
+        ReplyTone.calm => Colors.transparent,
         ReplyTone.caution => SemaColors.butter,
         ReplyTone.emergency => Colors.white,
       };
@@ -175,6 +194,49 @@ class _AuditButton extends StatelessWidget {
             const SizedBox(width: 5),
             Text(
               'How Sema decided',
+              style: TextStyle(
+                fontFamily: 'Plus Jakarta Sans',
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: SemaColors.inkMid,
+                letterSpacing: 0,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Speaker pill that plays the reply aloud via the chat's TTS pipeline.
+/// Visually mirrors [_AuditButton] so the bottom row reads as a row of
+/// peers rather than a primary + secondary action pair.
+class _PlayButton extends StatelessWidget {
+  const _PlayButton({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return PressScale(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: SemaColors.inkMid.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(SemaRadii.pill),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: const [
+            Icon(
+              PhosphorIconsFill.speakerHigh,
+              size: 11,
+              color: SemaColors.inkMid,
+            ),
+            SizedBox(width: 5),
+            Text(
+              'Play aloud',
               style: TextStyle(
                 fontFamily: 'Plus Jakarta Sans',
                 fontSize: 10.5,
@@ -229,7 +291,7 @@ class _Headline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Text(
-      reply.headline,
+      stripEmDashes(reply.headline),
       style: TextStyle(
         fontFamily: 'Plus Jakarta Sans',
         fontSize: 15.5,
@@ -296,7 +358,7 @@ class _StepRow extends StatelessWidget {
         const SizedBox(width: 10),
         Expanded(
           child: Text(
-            step.text,
+            stripEmDashes(step.text),
             style: TextStyle(
               fontFamily: 'Plus Jakarta Sans',
               fontSize: 13.5,
@@ -356,7 +418,7 @@ class _DontsList extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      d,
+                      stripEmDashes(d),
                       style: const TextStyle(
                         fontFamily: 'Plus Jakarta Sans',
                         fontSize: 12.5,

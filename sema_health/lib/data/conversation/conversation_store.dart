@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../../ai/sema_reply.dart';
 import '../../ai/sema_reply_serde.dart';
 import '../db/app_database.dart';
@@ -28,6 +30,17 @@ class ConversationStore {
   int? _activeId;
   int? get activeId => _activeId;
 
+  /// Notifies non-stream consumers (the journal list) that a write
+  /// happened so they can refetch. The chat transcript itself uses the
+  /// per-conversation reactive stream from [watch], so this is mainly
+  /// for screens that show *across* conversations and don't have a
+  /// single id to subscribe to.
+  ///
+  /// Usage: `store.changes.addListener(...)` in initState, remove in
+  /// dispose, refetch the list when notified.
+  Listenable get changes => _changes;
+  final _ChangePulse _changes = _ChangePulse();
+
   static ConversationStore? _instance;
 
   /// Open the singleton. Idempotent — repeated calls return the same
@@ -54,8 +67,16 @@ class ConversationStore {
   }
 
   /// Begin a fresh conversation. Used by the "New chat" affordance.
+  ///
+  /// Pulses [changes] so the journal — which listens via the
+  /// IndexedStack lifecycle and otherwise wouldn't know — refreshes
+  /// and surfaces the prior conversation as a saved entry. Without
+  /// this pulse, users tap "New chat" and (correctly) think their
+  /// previous session vanished, because the journal still shows the
+  /// stale list.
   Future<int> startNew({String? profileLabel}) async {
     _activeId = await _db.startConversation(profileLabel: profileLabel);
+    _changes.pulse();
     return _activeId!;
   }
 
@@ -68,34 +89,40 @@ class ConversationStore {
   Future<int> appendUserMessage({
     required int conversationId,
     required String text,
-  }) {
-    return _db.appendMessage(
+  }) async {
+    final id = await _db.appendMessage(
       conversationId: conversationId,
       kind: MessageKindCodec.userText,
       textBody: text,
     );
+    _changes.pulse();
+    return id;
   }
 
   Future<int> appendSemaText({
     required int conversationId,
     required String text,
-  }) {
-    return _db.appendMessage(
+  }) async {
+    final id = await _db.appendMessage(
       conversationId: conversationId,
       kind: MessageKindCodec.semaText,
       textBody: text,
     );
+    _changes.pulse();
+    return id;
   }
 
   Future<int> appendSemaReply({
     required int conversationId,
     required SemaReply reply,
-  }) {
-    return _db.appendMessage(
+  }) async {
+    final id = await _db.appendMessage(
       conversationId: conversationId,
       kind: MessageKindCodec.semaReply,
       replyPayload: reply.toJsonString(),
     );
+    _changes.pulse();
+    return id;
   }
 
   /// Update an already-persisted Sema reply with a new payload.
@@ -106,12 +133,13 @@ class ConversationStore {
     required int conversationId,
     required int messageId,
     required SemaReply reply,
-  }) {
-    return _db.updateLastReplyPayload(
+  }) async {
+    await _db.updateLastReplyPayload(
       conversationId: conversationId,
       messageId: messageId,
       replyPayload: reply.toJsonString(),
     );
+    _changes.pulse();
   }
 
   // ─── Reads ─────────────────────────────────────────────────────
@@ -161,10 +189,13 @@ class ConversationStore {
   Future<void> deleteConversation(int conversationId) async {
     await _db.deleteConversation(conversationId);
     if (_activeId == conversationId) _activeId = null;
+    _changes.pulse();
   }
 
   // ─── Hydration ────────────────────────────────────────────────
 
+  /// `ChangeNotifier`'s `notifyListeners` is `@protected`, so we expose a
+  /// thin subclass with a public pulse() method.
   ChatMessage _hydrate(MessageRow r) {
     switch (r.kind) {
       case MessageKindCodec.userText:
@@ -201,4 +232,9 @@ class ConversationStore {
         );
     }
   }
+}
+
+/// Subclass exposing a public pulse() — `notifyListeners` is `@protected`.
+class _ChangePulse extends ChangeNotifier {
+  void pulse() => notifyListeners();
 }

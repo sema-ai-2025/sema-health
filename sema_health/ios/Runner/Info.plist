@@ -49,6 +49,8 @@
 	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Sema needs your location to find nearby health centers.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sema uses your microphone so you can describe your symptoms by voice in your own language. Audio is transcribed on-device and never uploaded.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>

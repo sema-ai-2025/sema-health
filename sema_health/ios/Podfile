@@ -1,5 +1,7 @@
-# Uncomment this line to define a global platform for your project
-# platform :ios, '13.0'
+# flutter_onnxruntime + flutter_gemma both require iOS 16.0
+# (their podspecs declare s.platform = :ios, '16.0'). Pinning here so
+# `pod install` doesn't fall back to Flutter's default 12.0 and fail.
+platform :ios, '16.0'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'

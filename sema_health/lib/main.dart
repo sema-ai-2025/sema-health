@@ -7,7 +7,7 @@ import 'ai/agent_provider.dart';
 import 'data/seed.dart';
 import 'data/seed/first_aid_repo_provider.dart';
 import 'i18n/locale_scope.dart';
-import 'screens/intro_carousel_screen.dart';
+import 'screens/language_picker_screen.dart';
 import 'theme/theme.dart';
 import 'theme/tokens.dart';
 
@@ -60,7 +60,7 @@ class _SemaAppState extends State<SemaApp> {
         debugShowCheckedModeBanner: false,
         title: 'sema',
         theme: SemaTheme.light(),
-        home: const IntroCarouselScreen(),
+        home: const LanguagePickerScreen(),
       ),
     );
   }
