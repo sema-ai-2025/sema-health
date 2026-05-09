@@ -89,6 +89,19 @@ flutter:
   assets:
     - assets/illustrations/
     - assets/data/
+    - assets/map_tiles/8/76/
+    - assets/map_tiles/8/77/
+    - assets/map_tiles/9/152/
+    - assets/map_tiles/9/153/
+    - assets/map_tiles/9/154/
+    - assets/map_tiles/9/155/
+    - assets/map_tiles/10/305/
+    - assets/map_tiles/10/306/
+    - assets/map_tiles/10/307/
+    - assets/map_tiles/10/308/
+    - assets/map_tiles/10/309/
+    - assets/map_tiles/10/310/
+    - assets/map_tiles/10/311/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

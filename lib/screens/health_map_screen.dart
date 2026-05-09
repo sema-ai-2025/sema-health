@@ -98,48 +98,41 @@ class _HealthMapScreenState extends State<HealthMapScreen> {
             FlutterMap(
               mapController: _mapController,
               options: const MapOptions(
-                initialCenter: LatLng(-1.9403, 29.8739),
-                initialZoom: 10,
+                initialCenter: LatLng(43.2081, -71.5376),
+                initialZoom: 8,
               ),
               children: [
                 TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  urlTemplate: 'assets/map_tiles/{z}/{x}/{y}.png',
+                  tileProvider: AssetTileProvider(),
                   userAgentPackageName: 'com.sema.health',
+                  minNativeZoom: 8,
+                  maxNativeZoom: 10,
+                  errorTileCallback: (_, _, _) {},
                 ),
                 MarkerLayer(
                   markers: [
                     for (final c in _centers)
                       Marker(
                         point: LatLng(c.latitude, c.longitude),
-                        width: 28,
-                        height: 28,
+                        width: 36,
+                        height: 44,
+                        alignment: Alignment.bottomCenter,
                         child: GestureDetector(
                           onTap: () => setState(() => _selected = c),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: _selected == c
-                                  ? SemaColors.forest
-                                  : SemaColors.forest.withValues(alpha: 0.8),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.white,
-                                width: _selected == c ? 3 : 2,
+                          child: Icon(
+                            PhosphorIconsBold.mapPin,
+                            size: _selected == c ? 36 : 28,
+                            color: _selected == c
+                                ? SemaColors.forest
+                                : SemaColors.forest.withValues(alpha: 0.7),
+                            shadows: const [
+                              Shadow(
+                                color: Color(0x44000000),
+                                blurRadius: 4,
+                                offset: Offset(0, 2),
                               ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: SemaColors.forest.withValues(alpha: 0.25),
-                                  blurRadius: 4,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            child: _selected == c
-                                ? const Icon(
-                                    PhosphorIconsBold.mapPin,
-                                    size: 12,
-                                    color: Colors.white,
-                                  )
-                                : null,
+                            ],
                           ),
                         ),
                       ),
