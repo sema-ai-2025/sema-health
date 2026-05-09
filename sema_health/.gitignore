@@ -33,7 +33,10 @@ migrate_working_dir/
 /build/
 /coverage/
 
-models
+# ML model weights — heavy .onnx blobs are downloaded at runtime, not bundled.
+# Keep the directories themselves so pubspec asset entries resolve.
+assets/models/**
+!assets/models/**/.gitkeep
 
 # Symbolication related
 app.*.symbols
