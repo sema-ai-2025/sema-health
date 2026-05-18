@@ -111,9 +111,28 @@ Future<ChatAgent> _build(String localeCode) async {
   // TTFT win: kick off the model load now, so the first user turn
   // doesn't pay the cold-load tax (mmap'ing the 1GB+ .task file +
   // MediaPipe session init — measured at 2–5 s on mid-tier Android).
-  // Fire-and-forget; the verbalizer's catch-all falls back to the
-  // deterministic reply if the load eventually fails.
-  if (llm != null) unawaited(llm.load());
+  // After load, fire a tiny throwaway generate to warm the LiteRT
+  // / OpenCL session pipeline — saves ~1 s on the user's first turn
+  // because the first session-create per app run is the slowest one.
+  // Fire-and-forget; failures fall back transparently because all
+  // call sites use `if (!llm.isLoaded) await llm.load()` anyway.
+  if (llm != null) {
+    unawaited(() async {
+      try {
+        await llm.load();
+        // Drain a 1-token generate. The output is discarded; the goal
+        // is just to make MediaPipe spin up its decoder once now,
+        // off the user's critical path.
+        await for (final _ in llm.generate('hi', maxTokens: 1, temperature: 0.0)) {
+          break;
+        }
+        // ignore: avoid_print
+        print('[Sema] Gemma session pre-warmed.');
+      } catch (_) {
+        // Pre-warm is best-effort; real calls will retry the load.
+      }
+    }());
+  }
 
   // Direct-passthrough locales: the deterministic agent answers in
   // English (with whatever native Gemma the device is running).
