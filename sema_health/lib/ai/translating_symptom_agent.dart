@@ -1,6 +1,7 @@
 import '../domain/triage/triage_input.dart' show BioProfile;
 import '../ml/mt.dart';
 import 'chat_agent.dart';
+import 'llm.dart';
 import 'sema_reply.dart';
 import 'symptom_agent.dart';
 
@@ -35,6 +36,8 @@ class TranslatingSymptomAgent implements ChatAgent {
     required this.inner,
     required this.translator,
     required this.userLang,
+    this.outputLlm,
+    this.outputLanguageName,
     String? thinkingHeadline,
   }) : _thinkingHeadline = thinkingHeadline ??
             _defaultThinkingHeadlineFor(userLang);
@@ -49,6 +52,20 @@ class TranslatingSymptomAgent implements ChatAgent {
   /// `aka_Latn`. Always non-English — passing English here would round-
   /// trip text needlessly.
   final String userLang;
+
+  /// When non-null, the wrapper uses Gemma (one tagged-output call) for
+  /// the **output** translation step instead of running NLLB line-by-
+  /// line — this drops a 60s reply down to ~3-5s. The English input
+  /// translation still goes through NLLB (single encoder pass, cheap).
+  ///
+  /// Set this only for locales where Gemma's coverage is solid
+  /// (currently Swahili). For low-resource targets like Twi, leave it
+  /// null and let NLLB handle the out-translate.
+  final Llm? outputLlm;
+
+  /// Human-readable language name passed to Gemma's translate prompt
+  /// (e.g. "Swahili"). Required iff [outputLlm] is set.
+  final String? outputLanguageName;
 
   static const String _english = 'eng_Latn';
   final String _thinkingHeadline;
@@ -86,6 +103,8 @@ class TranslatingSymptomAgent implements ChatAgent {
       try {
         await translator.load();
       } catch (e) {
+        // ignore: avoid_print
+        print('[Sema MT] translator.load() FAILED → English passthrough: $e');
         // MT unavailable → degrade gracefully. Pass the raw text to
         // Gemma; reply will come back in English. Better than blocking
         // the chat entirely.
@@ -106,6 +125,7 @@ class TranslatingSymptomAgent implements ChatAgent {
     );
 
     // 2. Translate user input local → English.
+    final tStart = DateTime.now();
     final String englishInput;
     try {
       englishInput = await translator.translate(
@@ -113,29 +133,59 @@ class TranslatingSymptomAgent implements ChatAgent {
         src: userLang,
         tgt: _english,
       );
-    } catch (_) {
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Sema MT] in-translate ($userLang→en) FAILED → English '
+          'passthrough: $e');
       yield* _passthrough(trimmed, profile);
       return;
     }
+    // ignore: avoid_print
+    print('[Sema MT] in-translate ($userLang→en) done in '
+        '${DateTime.now().difference(tStart).inMilliseconds}ms: '
+        '"${trimmed.length > 40 ? "${trimmed.substring(0, 40)}…" : trimmed}" → '
+        '"${englishInput.length > 60 ? "${englishInput.substring(0, 60)}…" : englishInput}"');
     if (englishInput.trim().isEmpty) {
       yield* _passthrough(trimmed, profile);
       return;
     }
 
     // 3. Drain the inner stream, keeping only the last (post-guard) turn.
+    final tInner = DateTime.now();
     AgentTurn? finalTurn;
     try {
       await for (final t
           in inner.respondStream(userText: englishInput, profile: profile)) {
         finalTurn = t;
       }
-    } catch (_) {
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Sema MT] inner agent stream THREW → English passthrough: $e');
       yield* _passthrough(trimmed, profile);
       return;
     }
+    // ignore: avoid_print
+    print('[Sema MT] inner agent done in '
+        '${DateTime.now().difference(tInner).inMilliseconds}ms '
+        '(headline=${finalTurn?.reply.headline.length ?? 0}c, '
+        'body=${finalTurn?.reply.body.length ?? 0}c)');
     if (finalTurn == null) return;
 
     // 4. Translate the user-visible fields back to the local language.
+    //    For locales with a configured Gemma output target (currently
+    //    Swahili) we do this in a single tagged-output Gemma call —
+    //    ~3-5 s end-to-end. Otherwise we fall back to per-field NLLB,
+    //    which is correct but ~30-90 s per reply (no-cache decoder).
+    if (outputLlm != null && outputLanguageName != null) {
+      try {
+        yield await _translateTurnWithGemma(finalTurn);
+        return;
+      } catch (e) {
+        // ignore: avoid_print
+        print('[Sema MT] Gemma out-translate FAILED, falling back to NLLB: $e');
+        // Fall through to NLLB path.
+      }
+    }
     yield await _translateTurn(finalTurn);
   }
 
@@ -151,6 +201,160 @@ class TranslatingSymptomAgent implements ChatAgent {
       last = t;
     }
     return last!;
+  }
+
+  /// Single-call Gemma translate. Builds a tagged-section prompt that
+  /// preserves the structure of the reply, then parses the model's
+  /// output by splitting on the same markers.
+  ///
+  /// Why tagged blocks instead of JSON: Gemma 3n int4 is decent at
+  /// repeating literal markers but slips on JSON commas and quotes when
+  /// content has its own punctuation. `###TAG###` style is forgiving.
+  ///
+  /// Throws on a complete parse failure so the caller can fall back to
+  /// NLLB. Per-field misses (e.g. one step missing in the output) silently
+  /// keep the English source for that field.
+  Future<AgentTurn> _translateTurnWithGemma(AgentTurn turn) async {
+    final r = turn.reply;
+    final llm = outputLlm!;
+    final langName = outputLanguageName!;
+
+    final t0 = DateTime.now();
+    // ignore: avoid_print
+    print('[Sema MT] Gemma out-translate START → $langName '
+        '(headline=${r.headline.length}c, body=${r.body.length}c, '
+        'steps=${r.steps.length}, donts=${r.donts.length})');
+
+    if (!llm.isLoaded) await llm.load();
+
+    // We translate only the prose fields (headline + body + cta label).
+    // Steps and don'ts are kept verbatim in English because:
+    //   1. They are clinical instructions where a soft mistranslation
+    //      ("take 200mg paracetamol" → ambiguous Swahili paraphrase)
+    //      can lose dose precision the safety guard already vetted.
+    //   2. Translating 6-9 fields per turn blows past the 1024-token
+    //      session window on this mid-tier hardware (observed
+    //      "Reached max sequence length. Decoding aborted." truncation).
+    //   3. The warmth/localization the user perceives lives in the
+    //      headline + body — the steps are short numbered actions
+    //      recognizable to anyone with primary-school English.
+    final src = StringBuffer();
+    src.writeln('HEADLINE: ${r.headline}');
+    src.writeln('BODY: ${r.body}');
+    if (r.cta != null) src.writeln('CTA: ${r.cta!.label}');
+
+    final outputTags = <String>[
+      if (r.headline.isNotEmpty) 'HEADLINE',
+      if (r.body.isNotEmpty) 'BODY',
+      if (r.cta != null) 'CTA',
+    ];
+
+    final expectedTemplate = outputTags
+        .map((t) => '###$t###\n<$langName translation of $t>')
+        .join('\n');
+
+    // Shorter prompt = fewer prefill tokens = faster TTFT. The verbose
+    // tone-instructions were eating ~200 tokens for no quality gain;
+    // Gemma already produces warm prose when asked to.
+    final prompt = '''
+Translate to natural, warm $langName. Keep meaning exact. Do not add or omit. Output ONLY the tagged blocks below, in the same order, with markers verbatim:
+
+$expectedTemplate
+###END###
+
+Source:
+$src''';
+
+    final buf = StringBuffer();
+    await for (final chunk in llm.generate(
+      prompt,
+      // Bumped from 512 so longer multi-step replies (e.g. burn first-aid
+      // with 5 steps) don't EOS mid-body. The bigger driver of decode
+      // time is the actual content length, not this cap.
+      maxTokens: 768,
+      temperature: 0.2,
+    )) {
+      buf.write(chunk);
+      // Hard ceiling — defense against a runaway model.
+      if (buf.length > 4000) break;
+      // NOTE: we used to early-`break` once the buffer contained
+      // `###END###` to skip trailing tokens. That left the MediaPipe
+      // session in a half-consumed state and provoked a native
+      // SIGSEGV on the next call (see comment in GemmaLlm.generate).
+      // Let the stream complete naturally — `maxTokens: 768` caps
+      // total decode anyway.
+    }
+
+    final raw = buf.toString();
+    final dt = DateTime.now().difference(t0);
+    // ignore: avoid_print
+    print('[Sema MT] Gemma out-translate raw output (${dt.inMilliseconds}ms, '
+        '${raw.length}c): ${raw.length > 200 ? "${raw.substring(0, 200)}…" : raw}');
+
+    if (raw.trim().isEmpty) {
+      throw StateError('Gemma returned empty output');
+    }
+
+    final parsed = _parseTaggedOutput(raw, outputTags);
+    // ignore: avoid_print
+    print('[Sema MT] Gemma out-translate parsed ${parsed.length}/${outputTags.length} '
+        'sections: ${parsed.keys.join(", ")}');
+    if (parsed.isEmpty) {
+      throw StateError('Gemma output had no parseable sections');
+    }
+
+    String fieldOrSource(String tag, String source) =>
+        (parsed[tag]?.isNotEmpty == true) ? parsed[tag]! : source;
+
+    // Steps and don'ts are intentionally untouched here — see prose-only
+    // rationale at the top of this method.
+    return AgentTurn(
+      reply: r.copyWith(
+        headline: fieldOrSource('HEADLINE', r.headline),
+        body: fieldOrSource('BODY', r.body),
+        cta: r.cta == null
+            ? null
+            : ReplyCta(
+                kind: r.cta!.kind,
+                label: fieldOrSource('CTA', r.cta!.label),
+                entryRef: r.cta!.entryRef,
+              ),
+      ),
+      extracted: turn.extracted,
+      vitals: turn.vitals,
+      guardViolation: turn.guardViolation,
+    );
+  }
+
+  /// Splits a tagged Gemma response into a `tag → translation` map.
+  /// Tolerant of: extra whitespace, missing trailing `###END###`,
+  /// preamble before the first tag, partial sections at the tail,
+  /// AND Gemma's occasional habit of dropping the leading `###` on the
+  /// second tag in a stream (observed `BODY###` instead of `###BODY###`).
+  static Map<String, String> _parseTaggedOutput(
+    String raw,
+    List<String> expectedTags,
+  ) {
+    final result = <String, String>{};
+    // Tag marker: optional leading `###` (Gemma sometimes drops it after
+    // the first tag), the tag name, then closing `###`. End-of-section
+    // is the next marker OR end-of-string.
+    final markerOpen = r'(?:###)?'; // 0 or 1 leading triple-hash
+    final markerClose = r'###';
+    final tagPattern = RegExp(
+      '(?:^|\\n)$markerOpen([A-Z_0-9]+)$markerClose'
+      r'\s*([\s\S]*?)'
+      '(?=\\n$markerOpen[A-Z_0-9]+$markerClose|\$)',
+    );
+    for (final m in tagPattern.allMatches(raw)) {
+      final tag = m.group(1)!;
+      if (tag == 'END') continue;
+      if (!expectedTags.contains(tag)) continue;
+      final body = (m.group(2) ?? '').trim();
+      if (body.isEmpty) continue;
+      result[tag] = body;
+    }
+    return result;
   }
 
   /// Translate every user-visible string field on a single turn. Steps
@@ -223,7 +427,11 @@ class TranslatingSymptomAgent implements ChatAgent {
         tgt: userLang,
       );
       return out.isEmpty ? english : out;
-    } catch (_) {
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Sema MT] out-translate (en→$userLang) FAILED, keeping English: '
+          '"${english.length > 60 ? "${english.substring(0, 60)}…" : english}" '
+          '($e)');
       return english;
     }
   }

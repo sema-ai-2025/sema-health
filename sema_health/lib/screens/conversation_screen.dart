@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../ai/agent_provider.dart';
 import '../ai/chat_agent.dart';
+import '../ai/llm.dart';
 import '../ai/sema_reply.dart';
 import '../data/conversation/chat_message.dart';
 import '../data/conversation/conversation_store.dart';
@@ -40,6 +42,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
   bool _thinking = false;
   bool _greeted = false;
   Object? _bootstrapError;
+
+  /// Shared Gemma handle for the camera/vision flow. Null when the model
+  /// file isn't on the device — the composer hides its camera button.
+  Llm? _llm;
+  bool _describingPhoto = false;
 
   /// Mic + STT pipeline. Null when the active locale has no on-device
   /// ASR model (en/fr/yo/ga); the composer's mic icon is hidden then.
@@ -79,10 +86,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
       final results = await Future.wait([
         symptomAgentFuture(localeCode: localeCode),
         ConversationStore.open(),
+        gemmaLlmFuture(),
       ]);
       if (!mounted) return;
       final agent = results[0] as ChatAgent;
       final store = results[1] as ConversationStore;
+      final llm = results[2] as Llm?;
       final convId = await store.getOrCreateActive(
         profileLabel: BioProfileStore.instance.current?.displayName,
       );
@@ -102,6 +111,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _stream = store.watch(convId);
         _voiceInput = voiceIn;
         _voiceOutput = voiceOut;
+        _llm = llm;
       });
       if (!BioProfileStore.instance.hasProfile) {
         await BioProfileSheet.show(context);
@@ -167,7 +177,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
             conversationId: convId,
             reply: turn.reply,
           );
-          setState(() => _thinking = false);
+          // Intentionally do NOT clear `_thinking` here. For the
+          // translating agent, the first event is a localized
+          // placeholder — the real reply is still 15-30s away while
+          // Gemma translates. Keeping the typing dots visible under
+          // the placeholder bubble communicates "still working" until
+          // the stream actually ends (handled in the finally block).
         } else {
           await store.updateSemaReply(
             conversationId: convId,
@@ -193,6 +208,90 @@ class _ConversationScreenState extends State<ConversationScreen> {
         curve: Curves.easeOutCubic,
       );
     });
+  }
+
+  /// Take a photo with the system camera, run Gemma 3n's vision encoder
+  /// on it on-device, and feed the resulting factual description into the
+  /// normal `_send` pipeline. The description is shown verbatim as a
+  /// user-side bubble — there's no clinical text on the photo itself, the
+  /// triage engine works off what Gemma saw.
+  ///
+  /// Gemma is constrained to describe *what is in the frame* in short,
+  /// neutral prose. It does NOT diagnose, prescribe, or speculate about
+  /// severity — that's still the deterministic triage engine's job.
+  Future<void> _captureAndDescribePhoto() async {
+    final llm = _llm;
+    if (llm == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Camera needs Gemma on this device. Finish model setup first.",
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (_describingPhoto || _thinking) return;
+
+    final XFile? picked;
+    try {
+      picked = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        // Cap dimensions so the vision encoder doesn't choke on a 12 MP
+        // jpeg. MediaPipe downsamples internally but oversized inputs
+        // burn CPU on the pre-process pass.
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 85,
+      );
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Camera unavailable: $e')),
+        );
+      }
+      return;
+    }
+    if (picked == null || !mounted) return;
+
+    setState(() => _describingPhoto = true);
+    try {
+      if (!llm.isLoaded) await llm.load();
+      final bytes = await picked.readAsBytes();
+
+      const visionPrompt = '''
+You are looking at a photo a person took to ask a health-related question. In ONE short sentence (max 25 words), describe what you see in the frame, factually and concretely. If you can identify a wound, rash, injury, body part, medication label, or first-aid item, name it directly. If you cannot tell, say "I can't tell clearly from this photo." Do NOT diagnose. Do NOT speculate about cause or severity. Do NOT use the word "appears". Output only the sentence — no preamble.
+''';
+
+      final description = await llm.describeImage(
+        imageBytes: bytes,
+        prompt: visionPrompt,
+      );
+      if (!mounted) return;
+      setState(() => _describingPhoto = false);
+
+      final trimmed = description.trim();
+      if (trimmed.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Sema couldn't read the photo. Try again in better light."),
+          ),
+        );
+        return;
+      }
+      // Feed it into the normal turn pipeline — the bubble shows the
+      // description as the "user message", then triage + verbalize +
+      // (optional) out-translate run as usual.
+      await _send('I took a photo. $trimmed');
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() => _describingPhoto = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Couldn't describe the photo: $e")),
+      );
+    }
   }
 
   Future<void> _onCta(ReplyCta cta) async {
@@ -363,6 +462,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
             onSend: _send,
             enabled: _agent != null && _stream != null && !_thinking,
             voice: _voiceInput,
+            // Camera affordance is only meaningful when we have Gemma
+            // loaded on this device. Null hides the button entirely.
+            onCamera: _llm == null ? null : _captureAndDescribePhoto,
+            describingPhoto: _describingPhoto,
           ),
         ],
       ),
@@ -831,6 +934,8 @@ class _Composer extends StatefulWidget {
     required this.onSend,
     required this.enabled,
     this.voice,
+    this.onCamera,
+    this.describingPhoto = false,
   });
 
   final ValueChanged<String> onSend;
@@ -840,6 +945,14 @@ class _Composer extends StatefulWidget {
   /// on-device ASR model — the composer then renders the morphing
   /// mic/send circle as send-only.
   final VoiceInput? voice;
+
+  /// Called when the user taps the camera button. Null hides the
+  /// button (e.g. when Gemma vision isn't available on this device).
+  final VoidCallback? onCamera;
+
+  /// When true, the camera button shows a spinner and is disabled.
+  /// Drives the user-visible "Sema is looking at the photo…" state.
+  final bool describingPhoto;
 
   @override
   State<_Composer> createState() => _ComposerState();
@@ -999,30 +1112,33 @@ class _ComposerState extends State<_Composer> {
                         ),
                       ),
                     ),
-                    IconButton(
-                      onPressed: () {},
-                      icon: const Icon(
-                        PhosphorIconsRegular.camera,
-                        color: SemaColors.inkMid, size: 20,
+                    if (widget.onCamera != null)
+                      IconButton(
+                        onPressed: (widget.enabled && !widget.describingPhoto)
+                            ? widget.onCamera
+                            : null,
+                        icon: widget.describingPhoto
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    SemaColors.inkMid,
+                                  ),
+                                ),
+                              )
+                            : const Icon(
+                                PhosphorIconsRegular.camera,
+                                color: SemaColors.inkMid, size: 20,
+                              ),
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36, height: 36,
+                        ),
+                        tooltip: 'Take a photo',
                       ),
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 36, height: 36,
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {},
-                      icon: const Icon(
-                        PhosphorIconsRegular.paperclip,
-                        color: SemaColors.inkMid, size: 20,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 36, height: 36,
-                      ),
-                    ),
                   ],
                 ),
               ),

@@ -48,7 +48,12 @@ class _JournalScreenState extends State<JournalScreen> {
   /// app is open never appear until pull-to-refresh.
   void _onStoreChanged() {
     if (!mounted) return;
-    setState(() => _view = _load());
+    // Block-body setState — the arrow form would return the Future
+    // produced by `_view = _load()` and Flutter flags that as a likely
+    // mistake (you'd be telling setState to await the future).
+    setState(() {
+      _view = _load();
+    });
   }
 
   Future<_JournalView> _load() async {
@@ -72,7 +77,9 @@ class _JournalScreenState extends State<JournalScreen> {
   /// the user wiped a conversation) and pulled-to-refresh.
   Future<void> _refresh() async {
     final next = _load();
-    setState(() => _view = next);
+    setState(() {
+      _view = next;
+    });
     await next;
   }
 

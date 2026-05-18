@@ -115,33 +115,40 @@ class SemaReplyBubble extends StatelessWidget {
                         children: [
                           if (reply.entryRef != null &&
                               reply.cta?.entryRef == null)
-                            PressScale(
-                              onTap: () => onOpenEntry?.call(reply.entryRef!),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    PhosphorIconsRegular.bookOpen,
-                                    size: 12,
-                                    color: SemaColors.inkMid,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    'See full first-aid guide',
-                                    style: TextStyle(
-                                      fontFamily: 'Plus Jakarta Sans',
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
+                            Expanded(
+                              child: PressScale(
+                                onTap: () => onOpenEntry?.call(reply.entryRef!),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      PhosphorIconsRegular.bookOpen,
+                                      size: 12,
                                       color: SemaColors.inkMid,
-                                      decoration: TextDecoration.underline,
-                                      decorationColor: SemaColors.inkMid
-                                          .withValues(alpha: 0.4),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'See full first-aid guide',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontFamily: 'Plus Jakarta Sans',
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: SemaColors.inkMid,
+                                          decoration: TextDecoration.underline,
+                                          decorationColor: SemaColors.inkMid
+                                              .withValues(alpha: 0.4),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          const Spacer(),
+                            )
+                          else
+                            const Spacer(),
                           if (onPlayAudio != null && reply.body.trim().isNotEmpty)
                             _PlayButton(onTap: () => onPlayAudio!(reply)),
                           if (onPlayAudio != null && reply.audit != null)
