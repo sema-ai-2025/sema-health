@@ -49,6 +49,12 @@ dependencies:
   # Architecture/04-ml-and-ai.md "Runtime split".
   flutter_gemma: ^0.14.1
 
+  # Camera capture for the vision flow. We use the system camera UI
+  # via image_picker (rather than the `camera` package) because users
+  # only need single still-frames into Gemma 3n's vision encoder — a
+  # live preview would burn CPU + battery for no UX gain.
+  image_picker: ^1.1.2
+
   #Audio capture (mic) and playback
   record: ^6.2.0
   just_audio: ^0.10.5

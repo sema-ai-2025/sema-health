@@ -51,6 +51,10 @@
 	<string>Sema needs your location to find nearby health centers.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sema uses your microphone so you can describe your symptoms by voice in your own language. Audio is transcribed on-device and never uploaded.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Sema uses your camera so you can take a photo of a wound, rash, medicine label, or first-aid item. Photos are described on-device by Gemma and never uploaded.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Sema may save and read photos you take during a health conversation so Gemma can describe them on-device. Photos are never uploaded.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>

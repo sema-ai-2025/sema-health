@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_gemma/flutter_gemma.dart';
 
@@ -9,6 +10,11 @@ import '../ml/model_paths.dart';
 /// touching callers.
 abstract class Llm {
   bool get isLoaded;
+
+  /// Whether this LLM's loaded model has vision modality enabled. When
+  /// false, [describeImage] throws — callers should check before
+  /// surfacing camera affordances in the UI.
+  bool get supportsVision;
 
   /// Idempotent. Loads the model into the runtime. Slow on first call
   /// (model can be 1+ GB), instant on repeat.
@@ -21,6 +27,17 @@ abstract class Llm {
     String prompt, {
     int maxTokens,
     String? systemPrompt,
+    double? temperature,
+  });
+
+  /// One-shot image + text inference. Returns the model's full reply as
+  /// a single string — we drain the stream internally because the chat
+  /// surfaces the description as a *finished* user-side bubble rather
+  /// than streaming live. Throws when [supportsVision] is false.
+  Future<String> describeImage({
+    required Uint8List imageBytes,
+    required String prompt,
+    int maxTokens,
     double? temperature,
   });
 
@@ -40,6 +57,7 @@ class GemmaLlm implements Llm {
     this.topK = 40,
     this.topP,
     this.preferredBackend,
+    this.enableVision = true,
     ModelPaths? paths,
   }) : _paths = paths;
 
@@ -48,12 +66,20 @@ class GemmaLlm implements Llm {
   final String variant;
 
   /// Max context window the session is built with. Bigger = more memory
-  /// but supports longer conversations.
+  /// but supports longer conversations. Capped at 1024 on mid-tier
+  /// Android — 2048 with `supportImage: true` pushed the device over
+  /// its app memory budget (observed OOM mid-session on Pixel 7a).
   final int maxContextTokens;
   final double defaultTemperature;
   final int topK;
   final double? topP;
   final PreferredBackend? preferredBackend;
+
+  /// Whether to request vision modality at install time. Gemma 3n's
+  /// E2B int4 supports vision; other variants may not, in which case
+  /// MediaPipe silently ignores the flag. Off-by-flag for variants we
+  /// know don't ship a vision encoder.
+  final bool enableVision;
 
   ModelPaths? _paths;
   InferenceModel? _model;
@@ -61,6 +87,9 @@ class GemmaLlm implements Llm {
 
   @override
   bool get isLoaded => _model != null;
+
+  @override
+  bool get supportsVision => enableVision && _model != null;
 
   @override
   Future<void> load() async {
@@ -82,7 +111,9 @@ class GemmaLlm implements Llm {
     }
 
     // Register the .task at its current path. flutter_gemma's FileSource
-    // does NOT copy the file — keeps the 1+ GB blob in one place.
+    // does NOT copy the file — keeps the 1+ GB blob in one place. The
+    // installer just records the spec; vision/audio modality is selected
+    // when we actually materialize the InferenceModel below.
     await FlutterGemma.installModel(
       modelType: ModelType.gemmaIt,
       fileType: ModelFileType.task,
@@ -91,6 +122,10 @@ class GemmaLlm implements Llm {
     _model = await FlutterGemma.getActiveModel(
       maxTokens: maxContextTokens,
       preferredBackend: preferredBackend,
+      // Audio left off — Gemma 3n E4B only; our E2B int4 ships without
+      // an audio encoder.
+      supportImage: enableVision,
+      maxNumImages: enableVision ? 1 : null,
     );
   }
 
@@ -105,6 +140,14 @@ class GemmaLlm implements Llm {
       throw StateError('Llm.load() must be called before generate().');
     }
 
+    // Session reuse was tried (cached by systemPrompt+temperature) but
+    // produced a native SIGSEGV inside MediaPipe's LiteRT decoder when
+    // callers break-early on the response stream (e.g. on a sentinel
+    // like `###END###`): the half-consumed session was reused on the
+    // next call and the decoder read a freed KV-cache pointer.
+    // Back to per-call create+close — eats ~1 s of LiteRT init per
+    // call but is stable. The performance loss is real but acceptable;
+    // the crash was not.
     final session = await _model!.createSession(
       temperature: temperature ?? defaultTemperature,
       topK: topK,
@@ -114,6 +157,50 @@ class GemmaLlm implements Llm {
     try {
       await session.addQueryChunk(Message.text(text: prompt, isUser: true));
       yield* session.getResponseAsync();
+    } finally {
+      try {
+        await session.close();
+      } catch (_) {
+        // Already gone or never created — ignore so we don't mask a
+        // real upstream error from generate().
+      }
+    }
+  }
+
+  @override
+  Future<String> describeImage({
+    required Uint8List imageBytes,
+    required String prompt,
+    int maxTokens = 160,
+    double? temperature,
+  }) async {
+    if (_model == null) {
+      throw StateError('Llm.load() must be called before describeImage().');
+    }
+    if (!enableVision) {
+      throw StateError(
+        'GemmaLlm "$variant" was constructed with enableVision=false. '
+        'Rebuild with enableVision: true to use vision modality.',
+      );
+    }
+
+    // Low temperature: image descriptions should be factual, not creative.
+    final session = await _model!.createSession(
+      temperature: temperature ?? 0.2,
+      topK: topK,
+      topP: topP,
+    );
+    try {
+      await session.addQueryChunk(
+        Message.withImage(text: prompt, imageBytes: imageBytes, isUser: true),
+      );
+      final buf = StringBuffer();
+      await for (final chunk in session.getResponseAsync()) {
+        buf.write(chunk);
+        // Defensive ceiling — vision responses sometimes ramble.
+        if (buf.length > 800) break;
+      }
+      return buf.toString().trim();
     } finally {
       await session.close();
     }
