@@ -57,7 +57,7 @@ class GemmaLlm implements Llm {
     this.topK = 40,
     this.topP,
     this.preferredBackend,
-    this.enableVision = true,
+    this.enableVision = false,
     ModelPaths? paths,
   }) : _paths = paths;
 
@@ -77,8 +77,18 @@ class GemmaLlm implements Llm {
 
   /// Whether to request vision modality at install time. Gemma 3n's
   /// E2B int4 supports vision; other variants may not, in which case
-  /// MediaPipe silently ignores the flag. Off-by-flag for variants we
-  /// know don't ship a vision encoder.
+  /// MediaPipe silently ignores the flag.
+  ///
+  /// Default is **false** on the hackathon build because enabling vision
+  /// reserves ~200-500 MB of image-encoder buffers at session creation,
+  /// even on text-only turns. Combined with the 2 GB Gemma weight set
+  /// and ~1.1 GB of NLLB ONNX, that pushed mid-tier Android (6 GB total,
+  /// ~3-4 GB app budget) past its memory ceiling and produced a native
+  /// SIGSEGV mid-decode on emergency-severity replies like a choking
+  /// turn that triggers a long response. The camera affordance in the
+  /// chat UI is gated on `supportsVision` so it auto-hides while this
+  /// is false. To re-enable later: flip this default back to true and
+  /// also drop NLLB to free room, or move NLLB inference off-thread.
   final bool enableVision;
 
   ModelPaths? _paths;
