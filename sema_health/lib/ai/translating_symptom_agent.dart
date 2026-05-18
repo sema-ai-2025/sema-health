@@ -177,9 +177,14 @@ class TranslatingSymptomAgent implements ChatAgent {
     //    ~3-5 s end-to-end. Otherwise we fall back to per-field NLLB,
     //    which is correct but ~30-90 s per reply (no-cache decoder).
     if (outputLlm != null && outputLanguageName != null) {
+      var streamedSomething = false;
       try {
-        yield await _translateTurnWithGemma(finalTurn);
-        return;
+        await for (final t in _translateTurnWithGemmaStream(finalTurn)) {
+          streamedSomething = true;
+          yield t;
+        }
+        if (streamedSomething) return;
+        // Stream produced nothing — fall through to NLLB.
       } catch (e) {
         // ignore: avoid_print
         print('[Sema MT] Gemma out-translate FAILED, falling back to NLLB: $e');
@@ -203,18 +208,20 @@ class TranslatingSymptomAgent implements ChatAgent {
     return last!;
   }
 
-  /// Single-call Gemma translate. Builds a tagged-section prompt that
-  /// preserves the structure of the reply, then parses the model's
-  /// output by splitting on the same markers.
+  /// Streaming Gemma translate. Builds a tagged-section prompt and
+  /// yields progressively better `AgentTurn`s as Gemma decodes. The
+  /// chat bubble updates per yield, so the user sees Swahili text
+  /// appearing within ~2-3s instead of waiting for the full decode.
   ///
   /// Why tagged blocks instead of JSON: Gemma 3n int4 is decent at
-  /// repeating literal markers but slips on JSON commas and quotes when
-  /// content has its own punctuation. `###TAG###` style is forgiving.
+  /// repeating literal markers but slips on JSON commas and quotes
+  /// when content has its own punctuation. `###TAG###` style is
+  /// forgiving.
   ///
-  /// Throws on a complete parse failure so the caller can fall back to
-  /// NLLB. Per-field misses (e.g. one step missing in the output) silently
+  /// Throws on a complete parse failure so the caller can fall back
+  /// to NLLB. Per-field misses (one section never parses) silently
   /// keep the English source for that field.
-  Future<AgentTurn> _translateTurnWithGemma(AgentTurn turn) async {
+  Stream<AgentTurn> _translateTurnWithGemmaStream(AgentTurn turn) async* {
     final r = turn.reply;
     final llm = outputLlm!;
     final langName = outputLanguageName!;
@@ -233,8 +240,7 @@ class TranslatingSymptomAgent implements ChatAgent {
     //      ("take 200mg paracetamol" → ambiguous Swahili paraphrase)
     //      can lose dose precision the safety guard already vetted.
     //   2. Translating 6-9 fields per turn blows past the 1024-token
-    //      session window on this mid-tier hardware (observed
-    //      "Reached max sequence length. Decoding aborted." truncation).
+    //      session window on this mid-tier hardware.
     //   3. The warmth/localization the user perceives lives in the
     //      headline + body — the steps are short numbered actions
     //      recognizable to anyone with primary-school English.
@@ -253,9 +259,7 @@ class TranslatingSymptomAgent implements ChatAgent {
         .map((t) => '###$t###\n<$langName translation of $t>')
         .join('\n');
 
-    // Shorter prompt = fewer prefill tokens = faster TTFT. The verbose
-    // tone-instructions were eating ~200 tokens for no quality gain;
-    // Gemma already produces warm prose when asked to.
+    // Shorter prompt = fewer prefill tokens = faster TTFT.
     final prompt = '''
 Translate to natural, warm $langName. Keep meaning exact. Do not add or omit. Output ONLY the tagged blocks below, in the same order, with markers verbatim:
 
@@ -265,24 +269,61 @@ $expectedTemplate
 Source:
 $src''';
 
+    AgentTurn buildTurnFromParsed(Map<String, String> parsed) {
+      String fieldOrSource(String tag, String source) =>
+          (parsed[tag]?.isNotEmpty == true) ? parsed[tag]! : source;
+      return AgentTurn(
+        reply: r.copyWith(
+          headline: fieldOrSource('HEADLINE', r.headline),
+          body: fieldOrSource('BODY', r.body),
+          cta: r.cta == null
+              ? null
+              : ReplyCta(
+                  kind: r.cta!.kind,
+                  label: fieldOrSource('CTA', r.cta!.label),
+                  entryRef: r.cta!.entryRef,
+                ),
+        ),
+        extracted: turn.extracted,
+        vitals: turn.vitals,
+        guardViolation: turn.guardViolation,
+      );
+    }
+
     final buf = StringBuffer();
+    DateTime? lastEmit;
+    Map<String, String> lastParsed = const <String, String>{};
+    var anyEmitted = false;
+
     await for (final chunk in llm.generate(
       prompt,
-      // Bumped from 512 so longer multi-step replies (e.g. burn first-aid
-      // with 5 steps) don't EOS mid-body. The bigger driver of decode
-      // time is the actual content length, not this cap.
       maxTokens: 768,
       temperature: 0.2,
     )) {
       buf.write(chunk);
-      // Hard ceiling — defense against a runaway model.
       if (buf.length > 4000) break;
-      // NOTE: we used to early-`break` once the buffer contained
-      // `###END###` to skip trailing tokens. That left the MediaPipe
-      // session in a half-consumed state and provoked a native
-      // SIGSEGV on the next call (see comment in GemmaLlm.generate).
-      // Let the stream complete naturally — `maxTokens: 768` caps
-      // total decode anyway.
+
+      // Throttle re-parses + emissions to ~5 Hz so we don't rebuild
+      // the chat bubble on every token.
+      final now = DateTime.now();
+      if (lastEmit != null && now.difference(lastEmit).inMilliseconds < 180) {
+        continue;
+      }
+
+      // Mid-stream parse. The regex is tolerant of missing trailing
+      // markers, so partial output yields whatever sections completed.
+      final parsed = _parseTaggedOutput(buf.toString(), outputTags);
+      if (parsed.isEmpty) continue;
+
+      // Only re-emit if the parse meaningfully changed (new tag landed,
+      // or an existing tag's content grew). Skip pure rebuilds where
+      // the same content is repeated.
+      if (_parsedChanged(parsed, lastParsed)) {
+        lastParsed = Map<String, String>.from(parsed);
+        lastEmit = now;
+        anyEmitted = true;
+        yield buildTurnFromParsed(parsed);
+      }
     }
 
     final raw = buf.toString();
@@ -292,38 +333,38 @@ $src''';
         '${raw.length}c): ${raw.length > 200 ? "${raw.substring(0, 200)}…" : raw}');
 
     if (raw.trim().isEmpty) {
-      throw StateError('Gemma returned empty output');
+      if (!anyEmitted) throw StateError('Gemma returned empty output');
+      return;
     }
 
     final parsed = _parseTaggedOutput(raw, outputTags);
     // ignore: avoid_print
     print('[Sema MT] Gemma out-translate parsed ${parsed.length}/${outputTags.length} '
         'sections: ${parsed.keys.join(", ")}');
+
     if (parsed.isEmpty) {
-      throw StateError('Gemma output had no parseable sections');
+      if (!anyEmitted) throw StateError('Gemma output had no parseable sections');
+      return;
     }
 
-    String fieldOrSource(String tag, String source) =>
-        (parsed[tag]?.isNotEmpty == true) ? parsed[tag]! : source;
+    // Always emit a final settled turn — the stream contract is that
+    // the last event is the polished result.
+    yield buildTurnFromParsed(parsed);
+  }
 
-    // Steps and don'ts are intentionally untouched here — see prose-only
-    // rationale at the top of this method.
-    return AgentTurn(
-      reply: r.copyWith(
-        headline: fieldOrSource('HEADLINE', r.headline),
-        body: fieldOrSource('BODY', r.body),
-        cta: r.cta == null
-            ? null
-            : ReplyCta(
-                kind: r.cta!.kind,
-                label: fieldOrSource('CTA', r.cta!.label),
-                entryRef: r.cta!.entryRef,
-              ),
-      ),
-      extracted: turn.extracted,
-      vitals: turn.vitals,
-      guardViolation: turn.guardViolation,
-    );
+  /// True when [next] has more fields than [prev], or when any shared
+  /// field has grown by ≥4 chars (tokens of meaningful Swahili content).
+  /// Small noise like trailing whitespace is ignored.
+  static bool _parsedChanged(
+    Map<String, String> next,
+    Map<String, String> prev,
+  ) {
+    if (next.length > prev.length) return true;
+    for (final entry in next.entries) {
+      final old = prev[entry.key] ?? '';
+      if (entry.value.length - old.length >= 4) return true;
+    }
+    return false;
   }
 
   /// Splits a tagged Gemma response into a `tag → translation` map.
